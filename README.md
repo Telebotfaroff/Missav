@@ -70,3 +70,7 @@ scripts/                retained live diagnostics and benchmarks
 ```
 
 The existing live site diagnostics and bounded 1PORN speed benchmark are retained; they are not part of the bot runtime.
+
+## Google Colab
+
+Open [`notebooks/Run_Media_Bot_Colab.ipynb`](notebooks/Run_Media_Bot_Colab.ipynb) in Google Colab and run the cells from top to bottom. It clones the latest `main`, installs the bot, privately prompts for Telegram credentials and the shared upload channel, then starts the bot process. Keep the Colab runtime connected while using the bot; Colab is not an always-on host. The notebook does not save credentials into the notebook file.
