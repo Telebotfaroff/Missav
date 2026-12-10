@@ -114,7 +114,7 @@ class MediaBot:
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
             await message.reply_text(
-                "🌐 **Enabled websites**\\n\\n• Neporn\\n• 1PORN\\n\\n"
+                "🌐 **Enabled websites**\n\n• Neporn\n• 1PORN\n\n"
                 "Use /site to choose your default search site."
             )
 
@@ -131,7 +131,7 @@ class MediaBot:
                 for site in ("both", "neporn", "1porn")
             ]
             await message.reply_text(
-                f"⚙️ **Default search site**\\nCurrent: **{self._site_label(current)}**\\n\\n"
+                f"⚙️ **Default search site**\nCurrent: **{self._site_label(current)}**\n\n"
                 "Choose which website(s) plain-text searches should use by default:",
                 reply_markup=InlineKeyboardMarkup(buttons),
             )
@@ -146,8 +146,8 @@ class MediaBot:
             self._set_default_search_site(query.from_user.id, site)
             await query.answer("Default saved.")
             await query.message.edit_text(
-                f"✅ **Default search site updated**\\n"
-                f"New default: **{self._site_label(site)}**\\n"
+                f"✅ **Default search site updated**\n"
+                f"New default: **{self._site_label(site)}**\n"
                 "You can still choose a different site for an individual search."
             )
 
@@ -165,7 +165,8 @@ class MediaBot:
             await query.answer()
             await query.message.edit_text(
                 "📥 **How to download**\n\n"
-                "• Send a search phrase to search both sites.\n"
+                "• Send a search phrase, then choose Neporn, 1PORN, Both, or your saved default.\n"
+                "• Use /site to set your personal default search site.\n"
                 "• Send a video URL for one video.\n"
                 "• Send a model/channel/category/listing URL for a batch.\n"
                 "• Choose a result, then choose its quality."
@@ -273,7 +274,7 @@ class MediaBot:
                 if not labels:
                     return await query.message.reply_text("No downloadable quality found on the first video.")
                 await query.message.reply_text(
-                    f"📦 **Batch quality**\\n{len(page.items)} videos detected. "
+                    f"📦 **Batch quality**\n{len(page.items)} videos detected. "
                     "Choose a preferred quality; videos without it use their best available quality.",
                     reply_markup=InlineKeyboardMarkup(buttons),
                 )
@@ -312,7 +313,7 @@ class MediaBot:
             [InlineKeyboardButton("🔎 Both sites", callback_data=f"searchsite:{token}:both")],
         ]
         await message.reply_text(
-            f"🔎 **Search:** {query}\\nChoose where to search:",
+            f"🔎 **Search:** {query}\nChoose where to search:",
             reply_markup=InlineKeyboardMarkup(buttons),
         )
 
@@ -344,8 +345,8 @@ class MediaBot:
                 callback_data=f"video:{token}",
             )])
         await status.edit_text(
-            f"🔎 **Results for:** {query}\\n"
-            f"🌐 Searched: {self._site_label(selected_site)}\\n"
+            f"🔎 **Results for:** {query}\n"
+            f"🌐 Searched: {self._site_label(selected_site)}\n"
             f"Found {len(videos)} result(s). Choose a video:",
             reply_markup=InlineKeyboardMarkup(buttons),
         )
