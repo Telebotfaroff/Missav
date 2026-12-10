@@ -356,62 +356,188 @@ class MediaBot:
             return
         chat_id = self.upload_chat_id
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", video.title).strip("._")[:90] or "video"
-        suffix = ".mp4"
-        target = self.download_dir / f"{safe_name}_{uuid.uuid4().hex[:6]}{suffix}"
+        target = self.download_dir / f"{safe_name}_{uuid.uuid4().hex[:6]}.mp4"
+        thumbnail_path = target.with_suffix(".thumb.jpg")
         status = await message.reply_text(
-            f"⬇️ **Downloading**\n{video.title}\nQuality: {quality.label}"
+            f"📥 DOWNLOAD QUEUED\n{video.title}\n🌐 {video.site.upper()} · {quality.label}"
         ) if reply else message
         last_edit = 0.0
-        async def progress(event):
+        last_upload_bytes = 0
+        last_upload_time = time.monotonic()
+
+        def progress_bar(percent: float, width: int = 12) -> str:
+            filled = max(0, min(width, int(percent / 100 * width)))
+            return "▰" * filled + "▱" * (width - filled)
+
+        async def edit_status(text: str, *, force: bool = False) -> None:
             nonlocal last_edit
             now = time.monotonic()
-            if now - last_edit < 4 and event.percent != 100:
+            if not force and now - last_edit < 4.0:
                 return
-            last_edit = now
-            pct = f"{event.percent:.1f}%" if event.percent is not None else "—"
-            speed = event.speed_bytes_per_second / (1024 * 1024)
             try:
-                await status.edit_text(
-                    f"⬇️ **Downloading** · {pct}\n{video.title}\n"
-                    f"Speed: {speed:.2f} MiB/s"
-                )
-            except Exception as exc:  # noqa: BLE001 - progress edits are best-effort
-                log.debug("Download progress update skipped: %s", exc)
+                await status.edit_text(text, disable_web_page_preview=True)
+                last_edit = now
+            except Exception as exc:  # noqa: BLE001 - Telegram progress edits are best-effort
+                log.debug("Status edit skipped (rate limit or unchanged message): %s", exc)
+
         try:
-            await self.registry.get(video.site).download_quality(
-                video, quality, target, progress=progress
+            await edit_status(
+                f"📥 DOWNLOADING\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"🎬 {video.title}\n"
+                f"🌐 Site: {video.site.upper()}\n"
+                f"🎞 Quality: {quality.label}\n"
+                f"⏳ Preparing connection…",
+                force=True,
             )
-            await status.edit_text(f"⬆️ **Uploading**\n{video.title}\nQuality: {quality.label}")
-            caption = f"🎬 {video.title}\n🌐 Source: {video.site}\n🎞 Quality: {quality.label}"
-            upload_last_edit = 0.0
-            async def upload_progress(current, total, progress_message):
-                nonlocal upload_last_edit
-                now = time.monotonic()
-                if now - upload_last_edit < 4 and current < total:
-                    return
-                upload_last_edit = now
-                percent = current * 100 / total if total else 0
+
+            async def download_progress(event):
+                pct = event.percent if event.percent is not None else 0.0
+                speed = event.speed_bytes_per_second
+                speed_mib = speed / (1024 * 1024)
+                eta = (
+                    max(0, event.total_bytes - event.downloaded_bytes) / speed
+                    if event.total_bytes and speed > 0 else None
+                )
+                total_text = (
+                    f"{event.total_bytes / (1024 * 1024):.1f} MiB"
+                    if event.total_bytes else "unknown"
+                )
+                eta_text = f"{int(eta // 60):02d}:{int(eta % 60):02d}" if eta is not None else "—"
+                await edit_status(
+                    f"📥 DOWNLOADING · {pct:.1f}%\n"
+                    f"{progress_bar(pct)}\n"
+                    f"━━━━━━━━━━━━━━━━━━\n"
+                    f"🎬 {video.title}\n"
+                    f"🌐 {video.site.upper()} · {quality.label}\n"
+                    f"📦 {event.downloaded_bytes / (1024 * 1024):.1f} / {total_text}\n"
+                    f"⚡ {speed_mib:.2f} MiB/s\n"
+                    f"⏱ ETA: {eta_text}"
+                )
+
+            result = await self.registry.get(video.site).download_quality(
+                video, quality, target, progress=download_progress
+            )
+            await edit_status(
+                f"✅ DOWNLOAD COMPLETE\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"🎬 {video.title}\n"
+                f"📦 {result.size_bytes / (1024 * 1024):.2f} MiB\n"
+                f"🔎 Inspecting video metadata with ffprobe…",
+                force=True,
+            )
+
+            from missav.core.media_info import probe_video
+
+            media = await probe_video(target)
+            duration = int(media["duration_seconds"])
+            width = int(media["width"])
+            height = int(media["height"])
+            size_bytes = int(media["size_bytes"])
+            codec = str(media.get("video_codec") or "unknown")
+            bitrate = int(media.get("bit_rate") or 0)
+            resolution = f"{width}×{height}"
+            duration_text = f"{duration // 3600:02d}:{(duration % 3600) // 60:02d}:{duration % 60:02d}" if duration >= 3600 else f"{duration // 60:02d}:{duration % 60:02d}"
+            size_text = f"{size_bytes / (1024 * 1024):.2f} MiB"
+            bitrate_text = f"{bitrate / 1_000_000:.2f} Mbps" if bitrate else "unknown"
+
+            thumb_arg = None
+            if video.thumbnail:
                 try:
-                    await progress_message.edit_text(
-                        f"⬆️ **Uploading** · {percent:.1f}%\\n{video.title}"
-                    )
-                except Exception as exc:  # noqa: BLE001 - progress edits are best-effort
-                    log.debug("Upload progress update skipped: %s", exc)
+                    thumb_response = await self.http.get(video.thumbnail)
+                    if thumb_response.headers.get("content-type", "").lower().startswith("image/"):
+                        thumbnail_path.write_bytes(thumb_response.content)
+                        if thumbnail_path.stat().st_size > 0:
+                            thumb_arg = str(thumbnail_path)
+                except Exception as exc:  # noqa: BLE001 - thumbnail is optional
+                    log.info("Thumbnail download skipped: %s", exc)
+
+            await edit_status(
+                f"⬆️ UPLOADING TO TELEGRAM\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"🎬 {video.title}\n"
+                f"📐 {resolution} · {duration_text}\n"
+                f"📦 {size_text} · {codec}\n"
+                f"🎞 Quality: {quality.label}\n"
+                f"⏳ Waiting for Telegram upload slot…",
+                force=True,
+            )
+
+            caption_lines = [
+                f"🎬 {video.title}",
+                f"🌐 Source: {video.site.upper()}",
+                f"🎭 Models: {', '.join(video.models) if video.models else 'Unknown'}",
+                f"📐 Resolution: {resolution}",
+                f"⏱ Duration: {duration_text}",
+                f"📦 File size: {size_text}",
+                f"🎞 Quality: {quality.label}",
+                f"🎥 Video codec: {codec}",
+                f"📡 Bitrate: {bitrate_text}",
+                f"🔗 Source page: {video.url}",
+            ]
+            caption = "\n".join(caption_lines)
+            if len(caption) > 1000:
+                caption = caption[:997] + "…"
+
+            async def upload_progress(current, total, _progress_message):
+                nonlocal last_upload_bytes, last_upload_time
+                now = time.monotonic()
+                elapsed = max(now - last_upload_time, 0.001)
+                speed = max(0, current - last_upload_bytes) / elapsed
+                last_upload_bytes = current
+                last_upload_time = now
+                pct = current * 100 / total if total else 0.0
+                remaining = max(0, total - current)
+                eta = remaining / speed if speed > 0 else None
+                eta_text = f"{int(eta // 60):02d}:{int(eta % 60):02d}" if eta is not None else "—"
+                await edit_status(
+                    f"⬆️ UPLOADING TO TELEGRAM · {pct:.1f}%\n"
+                    f"{progress_bar(pct)}\n"
+                    f"━━━━━━━━━━━━━━━━━━\n"
+                    f"🎬 {video.title}\n"
+                    f"📐 {resolution} · {duration_text}\n"
+                    f"📦 {current / (1024 * 1024):.1f} / {total / (1024 * 1024):.1f} MiB\n"
+                    f"⚡ {speed / (1024 * 1024):.2f} MiB/s\n"
+                    f"⏱ ETA: {eta_text}\n"
+                    f"🛡 Telegram upload rate is managed by WZGram."
+                )
+
             await self.app.send_video(
                 chat_id=chat_id,
                 video=str(target),
                 caption=caption,
+                duration=duration,
+                width=width,
+                height=height,
+                thumb=thumb_arg,
+                file_name=f"{safe_name}.mp4",
                 supports_streaming=True,
                 progress=upload_progress,
                 progress_args=(status,),
             )
-            await status.edit_text(f"✅ Completed · {video.title}")
+            await edit_status(
+                f"✅ UPLOAD COMPLETE\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"🎬 {video.title}\n"
+                f"📐 {resolution} · {duration_text}\n"
+                f"📦 {size_text}\n"
+                f"🌐 {video.site.upper()} · {quality.label}\n"
+                f"📤 Delivered to Telegram channel.",
+                force=True,
+            )
         except Exception as exc:
             log.exception("Download/upload failed")
-            await status.edit_text(f"❌ Failed: {exc}")
+            await edit_status(
+                f"❌ TRANSFER FAILED\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"🎬 {video.title}\n"
+                f"⚠️ {type(exc).__name__}: {str(exc)[:500]}",
+                force=True,
+            )
             raise
         finally:
             target.unlink(missing_ok=True)
+            thumbnail_path.unlink(missing_ok=True)
 
     async def run(self) -> None:
         try:
