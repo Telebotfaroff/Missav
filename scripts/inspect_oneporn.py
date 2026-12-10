@@ -116,6 +116,44 @@ def inspect_html(url: str, html: str, status: int) -> dict:
         except json.JSONDecodeError:
             json_ld.append({"parse_error": True, "sample": raw[:500]})
 
+    # Inspect player/download controls on detail pages without requesting media.
+    player_elements = []
+    for node in soup.select(
+        "video, video source, source, iframe, "
+        "[class*=player], [id*=player], [class*=download], "
+        "[id*=download], [class*=quality], [id*=quality], "
+        "select, option, a[download], button"
+    )[:100]:
+        attrs = {}
+        for key in ("src", "href", "type", "label", "value", "data-src",
+                    "data-file", "data-quality", "data-res", "data-download",
+                    "data-hash", "id", "class"):
+            value = node.get(key)
+            if value is not None:
+                if key in {"src", "href", "data-src", "data-file", "data-download"}:
+                    value = urljoin(url, str(value))
+                    try:
+                        parsed = urlparse(value)
+                        value = parsed._replace(query="", fragment="").geturl()
+                    except Exception:
+                        pass
+                attrs[key] = value
+        label = " ".join(node.get_text(" ", strip=True).split())
+        player_elements.append({"tag": node.name, "text": label[:180], "attrs": attrs})
+
+    relevant_scripts = []
+    for script in soup.select("script"):
+        raw = script.string or script.get_text()
+        if raw and re.search(
+            r"quality|download|1080p|720p|480p|videojs|player|m3u8|mp4|sources",
+            raw, re.I
+        ):
+            # Keep only a bounded excerpt and strip query strings to avoid recording tokens.
+            excerpt = raw[:12000]
+            excerpt = re.sub(r"(https?://[^\\s\\\"'<>?]+)\\?[^\\s\\\"'<>]+",
+                             r"\\1?[REDACTED]", excerpt)
+            relevant_scripts.append(excerpt[:6000])
+
     return {
         "url": url,
         "status": status,
@@ -134,6 +172,8 @@ def inspect_html(url: str, html: str, status: int) -> dict:
         "forms": forms,
         "common_classes": class_counts.most_common(100),
         "json_ld": json_ld,
+        "player_elements": player_elements,
+        "relevant_scripts": relevant_scripts[:12],
     }
 
 
@@ -154,7 +194,8 @@ async def main() -> None:
         while queue:
             section, url = queue.pop(0)
             url = normalize_url(url)
-            if url in seen or pages_seen[section] >= MAX_PAGES_PER_SECTION:
+            section_limit = 5 if section == "video_detail" else MAX_PAGES_PER_SECTION
+            if url in seen or pages_seen[section] >= section_limit:
                 continue
             seen.add(url)
             pages_seen[section] += 1
@@ -184,6 +225,19 @@ async def main() -> None:
                             target = item["href"]
                             if target not in seen:
                                 queue.append(("feed_discovered", target))
+
+                # Inspect a small sample of actual video detail pages as well.
+                if section == "home":
+                    detail_urls = []
+                    for item in report["anchors"]:
+                        if urlparse(item["href"]).path.startswith("/videos/"):
+                            if item["href"] not in detail_urls:
+                                detail_urls.append(item["href"])
+                        if len(detail_urls) >= 5:
+                            break
+                    for target in detail_urls:
+                        if target not in seen:
+                            queue.append(("video_detail", target))
 
                 # Follow only pagination links discovered on the same section page.
                 for item in report["pagination"]:
