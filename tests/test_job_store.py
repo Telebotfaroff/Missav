@@ -1,0 +1,99 @@
+from missav.core.job_store import JobStore
+
+
+def test_enqueue_deduplicates_active_and_completed_jobs(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite3")
+    first, created = store.enqueue(
+        kind="download",
+        source="https://neporn.com/video/abc",
+        dedupe_key="neporn:abc",
+        payload={"site": "neporn"},
+    )
+    duplicate, duplicate_created = store.enqueue(
+        kind="download",
+        source="https://neporn.com/video/abc",
+        dedupe_key="neporn:abc",
+    )
+
+    assert created is True
+    assert duplicate_created is False
+    assert duplicate.id == first.id
+    assert duplicate.payload == {"site": "neporn"}
+
+    store.set_status(first.id, "running")
+    store.set_status(first.id, "completed")
+    completed, completed_created = store.enqueue(
+        kind="download",
+        source="https://neporn.com/video/abc",
+        dedupe_key="neporn:abc",
+    )
+    assert completed_created is False
+    assert completed.status == "completed"
+
+
+def test_claim_next_uses_priority_and_tracks_attempts(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite3")
+    low, _ = store.enqueue(kind="download", source="low", dedupe_key="low", priority=1)
+    high, _ = store.enqueue(kind="download", source="high", dedupe_key="high", priority=10)
+
+    claimed = store.claim_next()
+
+    assert claimed is not None
+    assert claimed.id == high.id
+    assert claimed.status == "running"
+    assert claimed.attempts == 1
+    assert store.get(low.id).status == "queued"
+    assert store.claim_next().id == low.id
+    assert store.claim_next() is None
+
+
+def test_recover_running_jobs_after_restart(tmp_path):
+    path = tmp_path / "jobs.sqlite3"
+    store = JobStore(path)
+    job, _ = store.enqueue(kind="download", source="url", dedupe_key="video:1")
+    store.claim_next()
+
+    restarted_store = JobStore(path)
+    assert restarted_store.recover_running() == 1
+    recovered = restarted_store.get(job.id)
+    assert recovered.status == "queued"
+    assert recovered.attempts == 1
+    assert "Recovered" in recovered.last_error
+
+
+def test_failed_job_can_be_retried_until_attempt_limit(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite3")
+    job, _ = store.enqueue(
+        kind="download", source="url", dedupe_key="video:2", max_attempts=1
+    )
+    store.claim_next()
+    store.set_status(job.id, "failed", error="temporary network error")
+
+    import pytest
+
+    with pytest.raises(ValueError, match="max_attempts"):
+        store.retry_failed(job.id)
+
+
+def test_failed_job_can_be_requeued_and_deduped_again(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite3")
+    job, _ = store.enqueue(kind="download", source="url", dedupe_key="video:3")
+    store.claim_next()
+    store.set_status(job.id, "failed", error="network")
+    retried = store.retry_failed(job.id)
+
+    assert retried.status == "queued"
+    assert retried.last_error is None
+    same, created = store.enqueue(kind="download", source="url", dedupe_key="video:3")
+    assert created is False
+    assert same.id == job.id
+
+
+def test_counts_and_missing_jobs(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite3")
+    job, _ = store.enqueue(kind="scan", source="page", dedupe_key="page:1")
+
+    assert store.counts()["queued"] == 1
+    assert store.counts()["running"] == 0
+    assert store.get(job.id) is not None
+    assert store.get(999) is None
