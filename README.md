@@ -19,7 +19,7 @@ Each site has its own adapter. The bot does not register or query any other webs
 - One shared upload destination for both websites when `UPLOAD_CHAT_ID` is configured.
 - Optional owner allow-list using `OWNER_IDS`.
 
-Page scanning currently processes the page you send. If the page advertises a next page, the bot reports that a further page is available; automatic multi-page background crawling is a follow-up implementation.
+Page scanning automatically follows up to 10 consecutive listing pages, deduplicates video URLs, and then offers individual videos or a batch download. If more pages remain after the limit, the bot reports that the next page can be scanned separately.
 
 ## Setup
 
@@ -37,7 +37,7 @@ Set these required values in `.env`:
 - `BOT_TOKEN` — token from BotFather.
 - `API_ID` and `API_HASH` — Telegram API credentials from my.telegram.org.
 
-Set `UPLOAD_CHAT_ID` to the shared destination channel ID or username. Add the bot as an administrator in that channel with permission to post messages. If it is blank, uploads are sent to the chat where the request was made.
+Set `UPLOAD_CHAT_ID` to the shared destination channel ID or username. This is required for uploads so both websites always deliver to the same channel. Add the bot as an administrator in that channel with permission to post messages.
 
 Optionally set `OWNER_IDS` to comma-separated Telegram user IDs to restrict bot usage. If blank, the bot is available to anyone who can message it.
 
