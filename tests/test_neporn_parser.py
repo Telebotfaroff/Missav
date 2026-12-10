@@ -78,3 +78,17 @@ def test_video_detail_extracts_metadata_and_quality():
     assert video["models"] == ("Sample Model",)
     assert video["categories"] == ("Drama",)
     assert video["qualities"][0].label == "1080p"
+
+
+def test_video_detail_uses_social_image_when_open_graph_image_is_missing():
+    html = """
+    <html><head>
+      <meta name="twitter:image" content="https://img.example/poster.jpg">
+    </head><body><h1>Social poster</h1></body></html>
+    """
+    video = parse_video_detail(
+        html,
+        "https://neporn.com/video/10/social-poster/",
+        "https://neporn.com/",
+    )
+    assert video["thumbnail"] == "https://img.example/poster.jpg"
