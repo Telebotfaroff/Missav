@@ -18,7 +18,7 @@ on:
       max_mb:
         description: Maximum allowed download size in MiB
         required: false
-        default: "1024"
+        default: "4096"
 
 permissions:
   contents: read
@@ -40,5 +40,5 @@ jobs:
       - name: Search, download and validate a real MP4
         env:
           NEPORN_TEST_QUERY: ${{ inputs.query || 'audrey holiday' }}
-          NEPORN_TEST_MAX_MB: ${{ inputs.max_mb || '1024' }}
+          NEPORN_TEST_MAX_MB: ${{ inputs.max_mb || '4096' }}
         run: python scripts/live_neporn_download.py
