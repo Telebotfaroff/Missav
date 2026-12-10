@@ -601,21 +601,8 @@ class MediaBot:
                 force=True,
             )
 
-            caption_lines = [
-                f"🎬 {video.title}",
-                f"🌐 Source: {video.site.upper()}",
-                f"🎭 Models: {', '.join(video.models) if video.models else 'Unknown'}",
-                f"📐 Resolution: {resolution}",
-                f"⏱ Duration: {duration_text}",
-                f"📦 File size: {size_text}",
-                f"🎞 Quality: {quality.label}",
-                f"🎥 Video codec: {codec}",
-                f"📡 Bitrate: {bitrate_text}",
-                f"🔗 Source page: {video.url}",
-            ]
-            caption = "\n".join(caption_lines)
-            if len(caption) > 1000:
-                caption = caption[:997] + "…"
+            # Keep the Telegram caption clean: title only.
+            caption = video.title
 
             async def upload_progress(current, total, _progress_message):
                 nonlocal last_upload_bytes, last_upload_time
