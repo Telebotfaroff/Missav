@@ -28,6 +28,74 @@ def _clean_text(node: Tag | None) -> str:
     return " ".join(node.get_text(" ", strip=True).split()) if node else ""
 
 
+def _media_url(value: str, base: str) -> str:
+    """Accept HTTPS media URLs, including off-site CDN hosts used by the player."""
+    absolute = urljoin(base, value.replace("\\/", "/").strip())
+    parsed = urlparse(absolute)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("Video media URL must use HTTPS")
+    return absolute
+
+
+def _quality_label(raw: str, context: str = "") -> str:
+    match = re.search(r"(2160|1440|1080|960|720|540|480|360|240)\\s*p", raw + " " + context, re.I)
+    return f"{match.group(1)}p" if match else "Original"
+
+
+def _player_qualities(soup: BeautifulSoup, page_url: str) -> list[VideoQuality]:
+    """Read MP4 variants from HTML elements and common embedded player configs."""
+    found: list[VideoQuality] = []
+    seen: set[str] = set()
+
+    def add(raw_url: str, label: str = "", context: str = "") -> None:
+        raw_url = raw_url.replace("\\/", "/").replace("&amp;", "&").strip().strip("\\\"' ")
+        if not raw_url or not re.search(r"\\.mp4(?:[?#]|$)", raw_url, re.I):
+            return
+        try:
+            media_url = _media_url(raw_url, page_url)
+        except ValueError:
+            return
+        if media_url in seen:
+            return
+        seen.add(media_url)
+        quality = label.strip() or _quality_label(media_url, context)
+        found.append(VideoQuality(quality, media_url, headers={"Referer": page_url}))
+
+    # Native video/source elements and download buttons.
+    for node in soup.select("video source, source, a[href], [data-src], [data-file], [data-download]"):
+        if not isinstance(node, Tag):
+            continue
+        raw = (
+            node.get("src") or node.get("href") or node.get("data-src")
+            or node.get("data-file") or node.get("data-download")
+        )
+        if not raw:
+            continue
+        label = str(
+            node.get("label") or node.get("res") or node.get("data-quality")
+            or node.get("data-res") or ""
+        )
+        add(str(raw), label, _clean_text(node))
+
+    # Embedded JS player configs (JWPlayer, Video.js and custom player objects).
+    for script in soup.select("script"):
+        raw = script.string or script.get_text()
+        if not raw:
+            continue
+        normalized = raw.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
+        for match in re.finditer(r"https?://[^\\s\\\\"'<>\\\\]+?\\.mp4(?:\\?[^\\s\\\\"'<>\\\\]*)?", normalized, re.I):
+            left = max(0, match.start() - 300)
+            right = min(len(normalized), match.end() + 180)
+            context = normalized[left:right]
+            label_match = re.search(
+                r"(?:label|quality|res|resolution)\\s*[:=]\\s*['\\\"]?((?:2160|1440|1080|960|720|540|480|360|240)p?)",
+                context,
+                re.I,
+            )
+            add(match.group(0), label_match.group(1) if label_match else "", context)
+    return found
+
+
 class OnePornAdapter(SiteAdapter):
     site_id = "1porn"
     base_url = "https://www.1porn.tv/"
@@ -157,33 +225,7 @@ class OnePornAdapter(SiteAdapter):
             except ValueError:
                 pass
 
-        qualities: list[VideoQuality] = []
-        seen: set[str] = set()
-        for source in soup.select("video source[src], source[src]"):
-            if not isinstance(source, Tag):
-                continue
-            raw = str(source.get("src") or "").strip()
-            if not raw or not raw.lower().split("?")[0].endswith(".mp4"):
-                continue
-            media_url = _checked_url(raw, final_url)
-            if media_url in seen:
-                continue
-            seen.add(media_url)
-            label = str(source.get("label") or source.get("res") or "").strip()
-            if not label:
-                match = re.search(r"(\d{3,4}p)", media_url, re.IGNORECASE)
-                label = match.group(1) if match else "Original"
-            qualities.append(VideoQuality(label, media_url, headers={"Referer": final_url}))
-
-        for anchor in soup.select('a[href*=".mp4"], a.info-buttons__download[href]'):
-            if not isinstance(anchor, Tag) or not anchor.get("href"):
-                continue
-            media_url = _checked_url(str(anchor["href"]), final_url)
-            if media_url in seen:
-                continue
-            seen.add(media_url)
-            label = _clean_text(anchor) or "Download"
-            qualities.append(VideoQuality(label, media_url, headers={"Referer": final_url}))
+        qualities = _player_qualities(soup, final_url)
 
         match = _VIDEO_PATH.search(urlparse(final_url).path)
         models = tuple(dict.fromkeys(
