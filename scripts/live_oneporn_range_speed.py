@@ -1,4 +1,4 @@
-"""Bounded 1PORN MP4 range-speed test; never downloads a complete video."""
+"""Bounded 1PORN MP4 benchmark: sequential, Python ranges, and aria2c."""
 # Benchmark is intentionally capped at 64 MiB per transfer.
 from __future__ import annotations
 
