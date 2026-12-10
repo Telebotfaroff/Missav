@@ -4,14 +4,15 @@ build-backend = "hatchling.build"
 
 [project]
 name = "missav"
-version = "0.1.0"
-description = "Modular, multi-site media metadata and download bot"
+version = "0.2.0"
+description = "Python-only Neporn and 1PORN Telegram search and download bot"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
   "httpx>=0.27,<1",
   "beautifulsoup4>=4.12,<5",
   "python-dotenv>=1.0,<2",
+  "wzgram",
 ]
 
 [project.optional-dependencies]
