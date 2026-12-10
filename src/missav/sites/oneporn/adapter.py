@@ -176,52 +176,73 @@ class OnePornAdapter(SiteAdapter):
         return tuple(results)
 
     def _next_url(self, html: str, page_url: str) -> str | None:
-        """Find pagination links across common themes, including numbered-only pagers."""
+        """Find the next listing page across model, channel, studio and site archives."""
         soup = BeautifulSoup(html, "html.parser")
         selectors = (
             'a[rel~="next"]',
+            'link[rel~="next"]',
             'a[aria-label*="next" i]',
             'a[title*="next" i]',
             '.pagination a.next',
             '.pagination .next a',
             '.pagination-next a',
+            '.page-numbers.next',
             'a.next',
+            'a.next-page',
             'li.next a',
             'a[class*="next" i]',
+            '[data-pagination] a[rel~="next"]',
+            '[data-next-page]',
         )
         for selector in selectors:
             node = soup.select_one(selector)
-            if isinstance(node, Tag) and node.get("href"):
-                try:
-                    candidate = _checked_url(str(node["href"]), page_url)
-                    if candidate != page_url:
-                        return candidate
-                except ValueError:
-                    continue
-
-        # Some templates use plain numbered links without a rel=next attribute.
-        current_match = re.search(r"(?:[?&](?:page|paged|p|pageno)=|/page/)(\d+)", page_url, re.I)
-        current_page = int(current_match.group(1)) if current_match else 1
-        candidates: list[tuple[int, str]] = []
-        for node in soup.select('.pagination a[href], nav[aria-label*="pagination" i] a[href], .pager a[href]'):
             if not isinstance(node, Tag):
                 continue
+            raw_href = node.get("href") or node.get("data-next-page")
+            if not raw_href:
+                continue
+            try:
+                candidate = _checked_url(str(raw_href), page_url)
+                if candidate != page_url:
+                    return candidate
+            except ValueError:
+                continue
+
+        # Numbered pagers are common on channel/studio archives and may omit rel=next.
+        page_pattern = r"(?:[?&](?:page|paged|p|pageno)=|/page/)(\d+)"
+        current_match = re.search(page_pattern, page_url, re.I)
+        current_page = int(current_match.group(1)) if current_match else 1
+        candidates: list[tuple[int, str]] = []
+        pager_selectors = (
+            '.pagination a[href]',
+            '.page-numbers[href]',
+            'nav[aria-label*="pagination" i] a[href]',
+            '.pager a[href]',
+            '.pages a[href]',
+            '[class*="pagination" i] a[href]',
+        )
+        nodes: list[Tag] = []
+        for selector in pager_selectors:
+            nodes.extend(node for node in soup.select(selector) if isinstance(node, Tag))
+        seen_hrefs: set[str] = set()
+        for node in nodes:
             href = str(node.get("href") or "")
-            number_match = re.search(r"(?:[?&](?:page|paged|p|pageno)=|/page/)(\d+)", href, re.I)
-            if not number_match:
-                label = _clean_text(node)
-                number_match = re.fullmatch(r"\d+", label)
-                if number_match and href:
-                    number = int(label)
-                else:
-                    continue
-            else:
+            if not href or href in seen_hrefs:
+                continue
+            seen_hrefs.add(href)
+            number_match = re.search(page_pattern, href, re.I)
+            if number_match:
                 number = int(number_match.group(1))
+            else:
+                label = _clean_text(node)
+                if not re.fullmatch(r"\d+", label):
+                    continue
+                number = int(label)
             if number > current_page:
                 try:
                     candidates.append((number, _checked_url(href, page_url)))
                 except ValueError:
-                    pass
+                    continue
         if candidates:
             return min(candidates, key=lambda item: item[0])[1]
         return None
