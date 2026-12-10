@@ -565,8 +565,17 @@ class MediaBot:
                 force=True,
             )
 
-            from missav.core.media_info import probe_video
+            from missav.core.media_info import (
+                generate_video_thumbnail,
+                prepare_streamable_mp4,
+                probe_video,
+            )
 
+            # Put the MP4 index (moov atom) at the front so Telegram can stream it.
+            await prepare_streamable_mp4(target)
+            # Always generate a valid small JPEG from the actual video; source-site
+            # thumbnails are often absent, oversized, or incompatible with Telegram.
+            await generate_video_thumbnail(target, thumbnail_path)
             media = await probe_video(target)
             duration = int(media["duration_seconds"])
             width = int(media["width"])
@@ -579,16 +588,7 @@ class MediaBot:
             size_text = f"{size_bytes / (1024 * 1024):.2f} MiB"
             bitrate_text = f"{bitrate / 1_000_000:.2f} Mbps" if bitrate else "unknown"
 
-            thumb_arg = None
-            if video.thumbnail:
-                try:
-                    thumb_response = await self.http.get(video.thumbnail)
-                    if thumb_response.headers.get("content-type", "").lower().startswith("image/"):
-                        thumbnail_path.write_bytes(thumb_response.content)
-                        if thumbnail_path.stat().st_size > 0:
-                            thumb_arg = str(thumbnail_path)
-                except Exception as exc:  # noqa: BLE001 - thumbnail is optional
-                    log.info("Thumbnail download skipped: %s", exc)
+            thumb_arg = str(thumbnail_path)
 
             await edit_status(
                 f"⬆️ UPLOADING TO TELEGRAM\n"
