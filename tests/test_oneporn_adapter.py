@@ -1,4 +1,3 @@
-from contextlib import asynccontextmanager
 import pytest
 
 from missav.sites.oneporn.adapter import OnePornAdapter
