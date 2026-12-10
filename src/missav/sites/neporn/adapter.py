@@ -6,7 +6,7 @@ this package. Other site adapters should not inherit these parsing rules.
 
 from __future__ import annotations
 
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from missav.core.http import HttpClient
 from missav.core.models import SearchPage, Video
@@ -39,7 +39,8 @@ class NepornAdapter(SiteAdapter):
 
     async def get_video(self, url: str) -> Video:
         absolute_url = urljoin(self.base_url, url)
-        if not absolute_url.startswith(self.base_url):
-            raise ValueError("Neporn video URL must belong to neporn.com")
+        parsed = urlparse(absolute_url)
+        if parsed.scheme != "https" or parsed.hostname != "neporn.com":
+            raise ValueError("Neporn video URL must belong to https://neporn.com")
         response = await self.http.get(absolute_url)
         return self.video_parser.parse(response.text, str(response.url))
