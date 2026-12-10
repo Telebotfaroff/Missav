@@ -79,3 +79,38 @@ async def test_oneporn_rejects_external_video_url():
     adapter = OnePornAdapter(FakeHttp([]))
     with pytest.raises(ValueError, match="1PORN URL"):
         await adapter.get_video("https://www.1porn.tv.evil.example/videos/video/")
+
+
+
+@pytest.mark.asyncio
+async def test_oneporn_detail_extracts_mp4_variants_from_embedded_player_config_and_cdn():
+    html = """
+    <html><body><h1>Player video</h1>
+    <script>
+      player.setup({sources: [
+        {file: "https://cdn.example.net/path/movie_720p.mp4", label: "720p"},
+        {file: "https://cdn.example.net/path/movie_1080p.mp4", label: "1080p"}
+      ]});
+    </script>
+    </body></html>
+    """
+    http = FakeHttp([FakeResponse(html, "https://www.1porn.tv/videos/player-video/")])
+    video = await OnePornAdapter(http).get_video("https://www.1porn.tv/videos/player-video/")
+
+    assert [quality.label for quality in video.qualities] == ["720p", "1080p"]
+    assert all("cdn.example.net" in quality.url for quality in video.qualities)
+    assert all(quality.headers["Referer"] == video.url for quality in video.qualities)
+
+
+@pytest.mark.asyncio
+async def test_oneporn_detail_extracts_data_file_and_infers_quality():
+    html = """
+    <html><body><h1>Data file video</h1>
+    <a data-file="https://cdn.example.net/video_720p.mp4">Download 720p</a>
+    </body></html>
+    """
+    http = FakeHttp([FakeResponse(html, "https://www.1porn.tv/videos/data-file/")])
+    video = await OnePornAdapter(http).get_video("https://www.1porn.tv/videos/data-file/")
+
+    assert len(video.qualities) == 1
+    assert video.qualities[0].label == "720p"
