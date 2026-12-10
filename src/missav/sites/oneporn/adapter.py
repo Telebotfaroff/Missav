@@ -41,14 +41,14 @@ def _quality_label(raw: str, context: str = "") -> str:
     """Infer a resolution from URL paths, query strings, filenames or player metadata."""
     combined = (raw + " " + context).replace("\\/", "/")
     patterns = (
-        r"(2160|1440|1080|960|720|540|480|360|240)\\s*p",
-        r"(2160|1440|1080|960|720|540|480|360|240)(?:[_-]?(?:hd|sd))?(?=[_.?&/\\s]|$)",
-        r"(?:^|[^0-9])(3840\\s*[x×]\\s*2160|2560\\s*[x×]\\s*1440|1920\\s*[x×]\\s*1080|1280\\s*[x×]\\s*720|854\\s*[x×]\\s*480|640\\s*[x×]\\s*360)(?:[^0-9]|$)",
+        r"(2160|1440|1080|960|720|540|480|360|240)\s*p",
+        r"(2160|1440|1080|960|720|540|480|360|240)(?:[_-]?(?:hd|sd))?(?=[_.?&/\s]|$)",
+        r"(?:^|[^0-9])(3840\s*[x×]\s*2160|2560\s*[x×]\s*1440|1920\s*[x×]\s*1080|1280\s*[x×]\s*720|854\s*[x×]\s*480|640\s*[x×]\s*360)(?:[^0-9]|$)",
     )
     for pattern in patterns:
         match = re.search(pattern, combined, re.I)
         if match:
-            value = re.sub(r"\\s+", "", match.group(1)).lower()
+            value = re.sub(r"\s+", "", match.group(1)).lower()
             if "x" in value or "×" in value:
                 value = value.replace("×", "x").split("x")[-1]
             return f"{value.rstrip('p')}p"
