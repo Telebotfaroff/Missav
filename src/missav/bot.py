@@ -20,7 +20,7 @@ from missav.sites.neporn.adapter import NepornAdapter
 from missav.sites.oneporn.adapter import OnePornAdapter
 
 log = logging.getLogger(__name__)
-URL_RE = re.compile(r"https?://\S+", re.I)
+URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 
 
 class MediaBot:
@@ -180,7 +180,7 @@ class MediaBot:
         async def one(site: str):
             try:
                 return await self.registry.get(site).search(query)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - isolate failures per website
                 log.warning("%s search failed: %s", site, exc)
                 return None
         pages = await asyncio.gather(one("neporn"), one("1porn"))
@@ -220,11 +220,42 @@ class MediaBot:
             return await message.reply_text("This page type is not supported by the site adapter yet.")
         status = await message.reply_text(f"🔍 Scanning {site} page…")
         try:
-            page = await adapter.list_page(url)
-            if not page.items:
-                return await status.edit_text(
-                    "No video entries found on this page. The page layout may need a site-specific parser."
+            collected = []
+            seen_urls = set()
+            seen_pages = set()
+            next_url = url
+            remaining_url = None
+            page_number = 0
+            for page_number in range(1, 11):
+                if next_url in seen_pages:
+                    remaining_url = None
+                    break
+                seen_pages.add(next_url)
+                page = await adapter.list_page(next_url)
+                for video in page.items:
+                    if video.url not in seen_urls:
+                        seen_urls.add(video.url)
+                        collected.append(video)
+                if not page.next_url:
+                    remaining_url = None
+                    break
+                next_url = page.next_url
+                remaining_url = next_url
+                await status.edit_text(
+                    f"🔍 Scanning {site} · page {page_number}/10\n"
+                    f"Videos discovered: {len(collected)}"
                 )
+            if not collected:
+                return await status.edit_text(
+                    "No video entries found. The page layout may need a site-specific parser."
+                )
+            page = SearchPage(
+                site=site,
+                query=url,
+                items=tuple(collected),
+                has_next=remaining_url is not None,
+                next_url=remaining_url,
+            )
             token = uuid.uuid4().hex[:10]
             self._pages[token] = page
             buttons = [[InlineKeyboardButton(
@@ -238,9 +269,10 @@ class MediaBot:
                     f"{video.site.upper()} · {video.title[:42]}",
                     callback_data=f"video:{video_token}",
                 )])
-            suffix = "\nMore pages are available; send the next-page URL to scan it." if page.has_next else ""
+            suffix = "\nMore pages remain; send the next-page URL to continue." if page.has_next else ""
             await status.edit_text(
-                f"📚 **Page scan complete**\nSite: {site}\nVideos found: {len(page.items)}"
+                f"📚 **Page scan complete**\nSite: {site}\n"
+                f"Pages scanned: {page_number}\nVideos found: {len(page.items)}"
                 f"{suffix}\nChoose a video or download the page batch:",
                 reply_markup=InlineKeyboardMarkup(buttons),
             )
@@ -294,8 +326,8 @@ class MediaBot:
                     f"⬇️ **Downloading** · {pct}\n{video.title}\n"
                     f"Speed: {speed:.2f} MiB/s"
                 )
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - progress edits are best-effort
+                log.debug("Download progress update skipped: %s", exc)
         try:
             await self.registry.get(video.site).download_quality(
                 video, quality, target, progress=progress
@@ -314,8 +346,8 @@ class MediaBot:
                     await progress_message.edit_text(
                         f"⬆️ **Uploading** · {percent:.1f}%\\n{video.title}"
                     )
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - progress edits are best-effort
+                    log.debug("Upload progress update skipped: %s", exc)
             await self.app.send_video(
                 chat_id=chat_id,
                 video=str(target),
