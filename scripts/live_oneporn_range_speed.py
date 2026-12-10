@@ -157,7 +157,7 @@ def run_aria2c(media_url: str, referer: str, sample_size: int) -> tuple[int, flo
                 "aria2c", "--no-conf=true", "--allow-overwrite=true",
                 "--auto-file-renaming=false", "--file-allocation=none",
                 "--summary-interval=1", "--console-log-level=warn",
-                "--split=32", "--max-connection-per-server=32",
+                "--split=16", "--max-connection-per-server=16",
                 "--min-split-size=1M", "--piece-length=2M",
                 "--max-tries=1", "--retry-wait=0", "--connect-timeout=20",
                 "--timeout=45", "--header=Accept-Encoding: identity",
