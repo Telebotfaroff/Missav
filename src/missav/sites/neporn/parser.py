@@ -121,6 +121,7 @@ def _quality_from_anchor(anchor: Tag, base_url: str) -> VideoQuality | None:
         url=absolute,
         file_size=size,
         filename=filename,
+        headers={"Referer": base_url},
     )
 
 
@@ -154,7 +155,7 @@ def extract_download_qualities(html: str, base_url: str) -> tuple[VideoQuality, 
         url = match.group(1).replace(r"\/", "/").replace("&amp;", "&")
         absolute = urljoin(base_url, url)
         if absolute not in seen:
-            found.append(VideoQuality(label=_quality_from_url(absolute), url=absolute))
+            found.append(VideoQuality(label=_quality_from_url(absolute), url=absolute, headers={"Referer": base_url}))
             seen.add(absolute)
 
     if not found:
