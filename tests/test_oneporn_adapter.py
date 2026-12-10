@@ -114,3 +114,29 @@ async def test_oneporn_detail_extracts_data_file_and_infers_quality():
 
     assert len(video.qualities) == 1
     assert video.qualities[0].label == "720p"
+
+
+
+def test_oneporn_quality_inference_handles_numeric_and_dimension_patterns():
+    from missav.sites.oneporn.adapter import _quality_label
+
+    assert _quality_label("https://cdn.example/video_1080.mp4") == "1080p"
+    assert _quality_label("https://cdn.example/video.mp4", 'resolution: "1280x720"') == "720p"
+
+
+def test_oneporn_duplicate_unlabeled_sources_get_distinct_labels():
+    from bs4 import BeautifulSoup
+    from missav.sites.oneporn.adapter import _player_qualities
+
+    soup = BeautifulSoup("""
+      <script>
+        sources = [
+          "https://cdn.example/a.mp4",
+          "https://cdn.example/b.mp4"
+        ];
+      </script>
+    """, "html.parser")
+    qualities = _player_qualities(soup, "https://www.1porn.tv/videos/test/")
+    assert [quality.label for quality in qualities] == [
+        "Unknown source 1", "Unknown source 2"
+    ]
