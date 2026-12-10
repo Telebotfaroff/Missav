@@ -7,6 +7,7 @@ transaction and does not hold a connection open between calls.
 from __future__ import annotations
 
 import json
+from contextlib import closing
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -57,7 +58,7 @@ class JobStore:
         return connection
 
     def _initialize(self) -> None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(
                 """
