@@ -15,7 +15,7 @@ Each site has its own adapter. The bot does not register or query any other webs
 - Send an individual video URL to load its available qualities.
 - Send a model, studio/channel, category or listing URL to scan its video cards.
 - Select an individual result or download all videos found on the scanned pages. Batch downloads let you choose a preferred quality, with automatic fallback per video.
-- Download progress and Telegram upload through WZGram.
+- Parallel HTTP Range downloads with one aggregate progress callback; automatically falls back to sequential streaming when the origin does not advertise byte-range support.\n- Neporn defaults: 32 workers with 8 MiB ranges. 1PORN defaults: 32 workers with 2 MiB ranges.\n- Per-range retries, exact Content-Range/byte-count checks, atomic finalization and cleanup of incomplete files.\n- Download progress and Telegram upload through WZGram.
 - One shared upload destination for both websites when `UPLOAD_CHAT_ID` is configured.
 - Optional owner allow-list using `OWNER_IDS`.
 
