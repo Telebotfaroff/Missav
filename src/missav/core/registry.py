@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TypeVar
-
 from missav.core.errors import SiteNotFoundError
 from missav.sites.base import SiteAdapter
-
-AdapterT = TypeVar("AdapterT", bound=SiteAdapter)
 
 
 class SiteRegistry:
