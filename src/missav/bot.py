@@ -445,7 +445,16 @@ class MediaBot:
             return await message.reply_text(f"Detected a {site} video URL.", reply_markup=keyboard)
         if not hasattr(adapter, "list_page"):
             return await message.reply_text("This page type is not supported by the site adapter yet.")
-        status = await message.reply_text(f"🔍 Scanning {site} page…")
+        path_parts = {part for part in path.split("/") if part}
+        if path_parts & {"model", "models"}:
+            listing_type = "model"
+        elif path_parts & {"channel", "channels", "studio", "studios", "site", "sites"}:
+            listing_type = "channel/site"
+        else:
+            listing_type = "listing"
+        status = await message.reply_text(
+            f"🔍 Scanning {site} {listing_type} page · following pagination…"
+        )
         try:
             collected = []
             seen_urls = set()
@@ -470,7 +479,7 @@ class MediaBot:
                 next_url = page.next_url
                 remaining_url = next_url
                 await status.edit_text(
-                    f"🔍 Scanning {site} · page {page_number}/{max_pages}\n"
+                    f"🔍 Scanning {site} {listing_type} · page {page_number}/{max_pages}\n"
                     f"Videos discovered: {len(collected)}"
                 )
             if not collected:
@@ -508,7 +517,7 @@ class MediaBot:
                 )])
             suffix = "\nMore pages remain; send the next-page URL to continue." if page.has_next else ""
             await status.edit_text(
-                f"📚 **Page scan complete**\nSite: {site}\n"
+                f"📚 **{listing_type.title()} scan complete**\nSite: {site}\n"
                 f"Pages scanned: {page_number}\nVideos found: {len(page.items)}"
                 f"{suffix}\nChoose how many videos to download, or open an individual video:",
                 reply_markup=InlineKeyboardMarkup(buttons),
