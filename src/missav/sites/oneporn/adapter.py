@@ -38,7 +38,7 @@ def _media_url(value: str, base: str) -> str:
 
 
 def _quality_label(raw: str, context: str = "") -> str:
-    match = re.search(r"(2160|1440|1080|960|720|540|480|360|240)\\s*p", raw + " " + context, re.I)
+    match = re.search(r"(2160|1440|1080|960|720|540|480|360|240)\s*p", raw + " " + context, re.I)
     return f"{match.group(1)}p" if match else "Original"
 
 
@@ -48,8 +48,8 @@ def _player_qualities(soup: BeautifulSoup, page_url: str) -> list[VideoQuality]:
     seen: set[str] = set()
 
     def add(raw_url: str, label: str = "", context: str = "") -> None:
-        raw_url = raw_url.replace("\\/", "/").replace("&amp;", "&").strip().strip("\\\"' ")
-        if not raw_url or not re.search(r"\\.mp4(?:[?#]|$)", raw_url, re.I):
+        raw_url = raw_url.replace("\\/", "/").replace("&amp;", "&").strip().strip("\"' ")
+        if not raw_url or not re.search(r"\.mp4(?:[?#]|$)", raw_url, re.I):
             return
         try:
             media_url = _media_url(raw_url, page_url)
@@ -83,12 +83,12 @@ def _player_qualities(soup: BeautifulSoup, page_url: str) -> list[VideoQuality]:
         if not raw:
             continue
         normalized = raw.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
-        for match in re.finditer(r"https?://[^\\s\\\\"'<>\\\\]+?\\.mp4(?:\\?[^\\s\\\\"'<>\\\\]*)?", normalized, re.I):
+        for match in re.finditer(r"""https?://[^\s"'<>\\]+?\.mp4(?:\?[^\s"'<>\\]*)?""", normalized, re.I):
             left = max(0, match.start() - 300)
             right = min(len(normalized), match.end() + 180)
             context = normalized[left:right]
             label_match = re.search(
-                r"(?:label|quality|res|resolution)\\s*[:=]\\s*['\\\"]?((?:2160|1440|1080|960|720|540|480|360|240)p?)",
+                r"""(?:label|quality|res|resolution)\s*[:=]\s*['"]?((?:2160|1440|1080|960|720|540|480|360|240)p?)""",
                 context,
                 re.I,
             )
