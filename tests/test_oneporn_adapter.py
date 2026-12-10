@@ -199,3 +199,17 @@ def test_oneporn_channel_and_site_archive_pagination():
     assert adapter._next_url(
         site_html, "https://www.1porn.tv/sites/sample/?page=1"
     ) == "https://www.1porn.tv/sites/sample/?page=2"
+
+
+@pytest.mark.asyncio
+async def test_oneporn_detail_accepts_post_thumbnail_from_external_cdn():
+    html = """
+    <html><head>
+      <meta property="og:image" content="https://images.cdn.example/poster.webp">
+    </head><body><h1>CDN thumbnail</h1></body></html>
+    """
+    http = FakeHttp([FakeResponse(html, "https://www.1porn.tv/videos/cdn-thumbnail/")])
+    video = await OnePornAdapter(http).get_video(
+        "https://www.1porn.tv/videos/cdn-thumbnail/"
+    )
+    assert video.thumbnail == "https://images.cdn.example/poster.webp"
