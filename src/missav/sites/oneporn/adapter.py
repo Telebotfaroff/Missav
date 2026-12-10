@@ -24,6 +24,15 @@ def _checked_url(value: str, base: str) -> str:
     return absolute
 
 
+def _thumbnail_url(value: str, base: str) -> str:
+    """Accept HTTPS post-thumbnail URLs hosted on the site's image CDN."""
+    absolute = urljoin(base, value.strip())
+    parsed = urlparse(absolute)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("Post thumbnail must use HTTPS")
+    return absolute
+
+
 def _clean_text(node: Tag | None) -> str:
     return " ".join(node.get_text(" ", strip=True).split()) if node else ""
 
@@ -162,7 +171,7 @@ class OnePornAdapter(SiteAdapter):
                 raw = image.get("data-src") or image.get("data-lazy-src") or image.get("src")
                 if raw:
                     try:
-                        thumbnail = _checked_url(str(raw), page_url)
+                        thumbnail = _thumbnail_url(str(raw), page_url)
                     except ValueError:
                         thumbnail = None
             match = _VIDEO_PATH.search(urlparse(url).path)
@@ -310,7 +319,7 @@ class OnePornAdapter(SiteAdapter):
         thumbnail = None
         if isinstance(image_node, Tag) and image_node.get("content"):
             try:
-                thumbnail = _checked_url(str(image_node["content"]), final_url)
+                thumbnail = _thumbnail_url(str(image_node["content"]), final_url)
             except ValueError:
                 pass
 
