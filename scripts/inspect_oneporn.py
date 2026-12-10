@@ -24,7 +24,7 @@ SECTIONS = {
     "top_rated": "top-rated/",
     "most_popular": "most-popular/",
 }
-MAX_PAGES_PER_SECTION = 5
+MAX_PAGES_PER_SECTION = 8
 TIMEOUT = 30.0
 HEADERS = {
     "User-Agent": (
@@ -64,7 +64,7 @@ def inspect_html(url: str, html: str, status: int) -> dict:
 
     pagination = []
     for a in soup.select(
-        "a[rel~=next], .pagination a, .pager a, nav a, "
+        "a[rel~=next], .pagination a, .pager a, .pages a, "
         "a[class*=next], a[class*=page]"
     ):
         href = a.get("href")
@@ -172,6 +172,18 @@ async def main() -> None:
                     failures.append({"section": section, "url": final_url,
                                      "status": response.status_code})
                     continue
+
+                # Discover feed/listing routes from the site's own homepage navigation.
+                if section == "home":
+                    for item in report["anchors"]:
+                        label = (item["text"] + " " + item["href"]).lower()
+                        if any(word in label for word in (
+                            "latest", "recent", "newest", "top rated", "top-rated",
+                            "most viewed", "most-viewed", "popular", "trending",
+                        )):
+                            target = item["href"]
+                            if target not in seen:
+                                queue.append(("feed_discovered", target))
 
                 # Follow only pagination links discovered on the same section page.
                 for item in report["pagination"]:
