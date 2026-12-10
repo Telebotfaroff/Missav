@@ -5,9 +5,9 @@ from __future__ import annotations
 import inspect
 import os
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable, Callable
 
 from missav.core.http import HttpClient
 from missav.core.models import VideoQuality
@@ -89,7 +89,7 @@ class StreamingDownloader:
                     os.fsync(output.fileno())
 
             if total is not None and downloaded != total:
-                raise IOError(
+                raise OSError(
                     f"Incomplete download: received {downloaded} of {total} bytes"
                 )
 
