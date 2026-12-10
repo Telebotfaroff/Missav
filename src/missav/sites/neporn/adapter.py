@@ -9,6 +9,7 @@ from missav.core.downloader import DownloadResult, ProgressCallback, StreamingDo
 from missav.core.http import HttpClient
 from missav.core.models import SearchPage, Video, VideoQuality
 from missav.sites.base import SiteAdapter
+from missav.sites.neporn.parser import parse_video_cards
 from missav.sites.neporn.search import NepornSearch
 from missav.sites.neporn.video import NepornVideo
 
@@ -34,6 +35,43 @@ class NepornAdapter(SiteAdapter):
         url = self.search_parser.search_url(query.strip(), page)
         response = await self.http.get(url)
         return self.search_parser.parse(response.text, query.strip(), page)
+
+    async def list_page(self, url: str) -> SearchPage:
+        absolute_url = urljoin(self.base_url, url)
+        parsed = urlparse(absolute_url)
+        if parsed.scheme != "https" or parsed.hostname != "neporn.com":
+            raise ValueError("Neporn listing URL must belong to https://neporn.com")
+        response = await self.http.get(absolute_url)
+        final_url = str(response.url)
+        items = tuple(
+            Video(
+                site=self.site_id,
+                video_id=card["video_id"] or "",
+                title=card["title"] or "Untitled video",
+                url=card["url"] or "",
+                thumbnail=card["thumbnail"],
+            )
+            for card in parse_video_cards(response.text, self.base_url)
+            if card["url"]
+        )
+        from bs4 import BeautifulSoup
+
+        soup = BeautifulSoup(response.text, "html.parser")
+        next_link = soup.select_one(
+            ".pagination.np-pager a[rel='next'], .pagination.np-pager .next a"
+        )
+        next_url = (
+            urljoin(final_url, str(next_link["href"]))
+            if next_link and next_link.get("href")
+            else None
+        )
+        return SearchPage(
+            site=self.site_id,
+            query=final_url,
+            items=items,
+            has_next=next_url is not None,
+            next_url=next_url,
+        )
 
     async def get_video(self, url: str) -> Video:
         absolute_url = urljoin(self.base_url, url)
