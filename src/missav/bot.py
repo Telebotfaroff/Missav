@@ -317,6 +317,11 @@ class MediaBot:
             await status.edit_text(f"❌ Could not scan this page: {exc}")
 
     async def _run_batch(self, message, page: SearchPage, preferred_quality: str | None = None) -> None:
+        if self.upload_chat_id is None:
+            await message.reply_text(
+                "⚙️ Set UPLOAD_CHAT_ID to the shared Telegram channel before starting a batch."
+            )
+            return
         status = await message.reply_text(f"📦 Batch started · {len(page.items)} videos")
         completed = 0
         failed = 0
