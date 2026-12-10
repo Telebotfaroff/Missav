@@ -26,7 +26,7 @@ class RangeHttp:
 
     @asynccontextmanager
     async def stream(self, url: str, **kwargs):
-        headers = kwargs.get("headers", {})
+        headers = kwargs.get("headers") or {}
         self.requests.append(headers)
         range_header = headers.get("Range")
         if range_header and self.supports_ranges:
