@@ -173,3 +173,29 @@ def test_oneporn_next_url_returns_none_on_last_page():
     assert adapter._next_url(
         html, "https://www.1porn.tv/models/sample/?page=2"
     ) is None
+
+
+def test_oneporn_channel_and_site_archive_pagination():
+    adapter = OnePornAdapter(FakeHttp([]))
+    channel_html = """
+      <section class="channel-videos">
+        <a href="/videos/channel-video-1/">Video 1</a>
+      </section>
+      <nav class="pagination">
+        <a class="page-numbers" href="/channels/sample/?page=1">1</a>
+        <a class="page-numbers" href="/channels/sample/?page=2">2</a>
+        <a class="page-numbers next" href="/channels/sample/?page=2">Next</a>
+      </nav>
+    """
+    assert adapter._next_url(
+        channel_html, "https://www.1porn.tv/channels/sample/"
+    ) == "https://www.1porn.tv/channels/sample/?page=2"
+
+    site_html = """
+      <div data-pagination>
+        <a href="/sites/sample/?page=2">2</a>
+      </div>
+    """
+    assert adapter._next_url(
+        site_html, "https://www.1porn.tv/sites/sample/?page=1"
+    ) == "https://www.1porn.tv/sites/sample/?page=2"
