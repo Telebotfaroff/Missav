@@ -1,4 +1,5 @@
 """Bounded 1PORN MP4 range-speed test; never downloads a complete video."""
+# Benchmark is intentionally capped at 64 MiB per transfer.
 from __future__ import annotations
 
 import asyncio
