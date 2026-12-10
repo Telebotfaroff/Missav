@@ -1,15 +1,13 @@
-"""Neporn site adapter.
-
-Neporn-specific search, card parsing, detail parsing and download extraction live in
-this package. Other site adapters should not inherit these parsing rules.
-"""
+"""Neporn site adapter with site-owned parsing and shared download infrastructure."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
+from missav.core.downloader import DownloadResult, ProgressCallback, StreamingDownloader
 from missav.core.http import HttpClient
-from missav.core.models import SearchPage, Video
+from missav.core.models import SearchPage, Video, VideoQuality
 from missav.sites.base import SiteAdapter
 from missav.sites.neporn.search import NepornSearch
 from missav.sites.neporn.video import NepornVideo
@@ -44,3 +42,32 @@ class NepornAdapter(SiteAdapter):
             raise ValueError("Neporn video URL must belong to https://neporn.com")
         response = await self.http.get(absolute_url)
         return self.video_parser.parse(response.text, str(response.url))
+
+    async def download_quality(
+        self,
+        video: Video,
+        quality: VideoQuality,
+        destination: str | Path,
+        *,
+        progress: ProgressCallback | None = None,
+        max_bytes: int | None = None,
+    ) -> DownloadResult:
+        """Download one extracted quality and verify that the result is an MP4."""
+        if video.site != self.site_id or quality not in video.qualities:
+            raise ValueError("Selected quality must belong to a Neporn video")
+        parsed = urlparse(quality.url)
+        if parsed.scheme != "https" or parsed.hostname != "neporn.com":
+            raise ValueError("Neporn download URL must belong to https://neporn.com")
+
+        result = await StreamingDownloader(self.http).download(
+            quality,
+            destination,
+            progress=progress,
+            max_bytes=max_bytes,
+        )
+        with result.path.open("rb") as downloaded:
+            header = downloaded.read(12)
+        if len(header) < 8 or header[4:8] != b"ftyp":
+            result.path.unlink(missing_ok=True)
+            raise ValueError("Downloaded file is not a valid MP4 (missing ftyp signature)")
+        return result
