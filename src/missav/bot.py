@@ -668,11 +668,8 @@ class MediaBot:
                 video.thumbnail,
                 headers={"Referer": video.url},
             )
-            content_type = thumbnail_response.headers.get("content-type", "").lower()
-            if not content_type.startswith("image/"):
-                raise RuntimeError(
-                    f"The website thumbnail URL did not return an image (content-type: {content_type or 'unknown'})."
-                )
+            # Some image CDNs label valid image bytes as application/octet-stream;
+            # let FFmpeg validate/decode the actual payload instead of trusting headers.
             await prepare_website_thumbnail(
                 thumbnail_response.content,
                 thumbnail_path,
