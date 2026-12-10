@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -84,11 +83,15 @@ class MediaBot:
 
         @self.app.on_callback_query(filters.regex(r"^sites$"))
         async def sites_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
             await query.answer()
             await query.message.edit_text("🌐 **Enabled websites**\n\n• Neporn\n• 1PORN")
 
         @self.app.on_callback_query(filters.regex(r"^help:downloads$"))
         async def help_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
             await query.answer()
             await query.message.edit_text(
                 "📥 **How to download**\n\n"
@@ -111,6 +114,8 @@ class MediaBot:
 
         @self.app.on_callback_query(filters.regex(r"^video:"))
         async def video_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
             await query.answer("Loading video details…")
             token = query.data.split(":", 1)[1]
             video = self._videos.get(token)
@@ -143,6 +148,8 @@ class MediaBot:
 
         @self.app.on_callback_query(filters.regex(r"^quality:"))
         async def quality_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
             await query.answer("Starting download…")
             _, token, raw_index = query.data.split(":")
             video = self._videos.get(token)
@@ -157,6 +164,8 @@ class MediaBot:
 
         @self.app.on_callback_query(filters.regex(r"^batch:"))
         async def batch_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
             await query.answer("Starting batch…")
             token = query.data.split(":", 1)[1]
             page = self._pages.get(token)
@@ -293,11 +302,27 @@ class MediaBot:
             )
             await status.edit_text(f"⬆️ **Uploading**\n{video.title}\nQuality: {quality.label}")
             caption = f"🎬 {video.title}\n🌐 Source: {video.site}\n🎞 Quality: {quality.label}"
+            upload_last_edit = 0.0
+            async def upload_progress(current, total, progress_message):
+                nonlocal upload_last_edit
+                now = time.monotonic()
+                if now - upload_last_edit < 4 and current < total:
+                    return
+                upload_last_edit = now
+                percent = current * 100 / total if total else 0
+                try:
+                    await progress_message.edit_text(
+                        f"⬆️ **Uploading** · {percent:.1f}%\\n{video.title}"
+                    )
+                except Exception:
+                    pass
             await self.app.send_video(
                 chat_id=chat_id,
                 video=str(target),
                 caption=caption,
                 supports_streaming=True,
+                progress=upload_progress,
+                progress_args=(status,),
             )
             await status.edit_text(f"✅ Completed · {video.title}")
         except Exception as exc:
