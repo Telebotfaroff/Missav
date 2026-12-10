@@ -4,8 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import re
+import shutil
+import subprocess
+import tempfile
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 
 import httpx
 from bs4 import BeautifulSoup
@@ -60,6 +67,123 @@ async def transfer(client: httpx.AsyncClient, url: str, start: int, end: int) ->
     if received != expected:
         raise RuntimeError(f"Range length mismatch: expected {expected}, received {received}")
     return received
+
+
+class SampleProxyHandler(BaseHTTPRequestHandler):
+    media_url = ""
+    referer = ""
+    sample_size = 0
+
+    def log_message(self, *_args) -> None:
+        pass
+
+    def do_HEAD(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Length", str(self.sample_size))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Type", "video/mp4")
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        match = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+        start = int(match.group(1)) if match else 0
+        end = int(match.group(2)) if match and match.group(2) else self.sample_size - 1
+        if start >= self.sample_size or end < start:
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{self.sample_size}")
+            self.end_headers()
+            return
+        end = min(end, self.sample_size - 1)
+        request = Request(
+            self.media_url,
+            headers={
+                "Range": f"bytes={start}-{end}",
+                "Referer": self.referer,
+                "User-Agent": HEADERS["User-Agent"],
+                "Accept-Encoding": "identity",
+            },
+        )
+        try:
+            upstream = urlopen(request, timeout=45)
+            status = getattr(upstream, "status", 200)
+            upstream_range = upstream.headers.get("Content-Range", "")
+            expected_prefix = f"bytes {start}-{end}/"
+            if status != 206 or not upstream_range.startswith(expected_prefix):
+                upstream.close()
+                raise RuntimeError(
+                    f"Upstream did not honor bounded range {start}-{end}: "
+                    f"HTTP {status}, Content-Range={upstream_range!r}"
+                )
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{self.sample_size}")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Type", "video/mp4")
+            self.end_headers()
+            remaining = end - start + 1
+            while remaining:
+                block = upstream.read(min(256 * 1024, remaining))
+                if not block:
+                    raise RuntimeError("Upstream range ended before the expected byte count")
+                self.wfile.write(block)
+                remaining -= len(block)
+            upstream.close()
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception as exc:
+            if not self.wfile.closed:
+                try:
+                    self.send_error(502, str(exc))
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+
+def run_aria2c(media_url: str, referer: str, sample_size: int) -> tuple[int, float]:
+    if not shutil.which("aria2c"):
+        raise RuntimeError("aria2c executable is not installed")
+    handler = type(
+        "BoundedSampleHandler",
+        (SampleProxyHandler,),
+        {"media_url": media_url, "referer": referer, "sample_size": sample_size},
+    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="oneporn-aria2-") as directory:
+            output = Path(directory) / "aria2c-sample.bin"
+            command = [
+                "aria2c", "--no-conf=true", "--allow-overwrite=true",
+                "--auto-file-renaming=false", "--file-allocation=none",
+                "--summary-interval=1", "--console-log-level=warn",
+                "--split=32", "--max-connection-per-server=32",
+                "--min-split-size=1M", "--piece-length=2M",
+                "--max-tries=1", "--retry-wait=0", "--connect-timeout=20",
+                "--timeout=45", "--header=Accept-Encoding: identity",
+                f"--header=Referer: {referer}",
+                f"--header=User-Agent: {HEADERS['User-Agent']}",
+                "--dir", directory, "--out", output.name,
+                f"http://127.0.0.1:{server.server_port}/sample.mp4",
+            ]
+            started = time.perf_counter()
+            result = subprocess.run(
+                command, capture_output=True, text=True, timeout=240, check=False
+            )
+            elapsed = time.perf_counter() - started
+            if result.returncode != 0:
+                raise RuntimeError(
+                    "aria2c failed:\n" + (result.stdout + "\n" + result.stderr)[-3000:]
+                )
+            size = output.stat().st_size if output.exists() else 0
+            if size != sample_size:
+                raise RuntimeError(
+                    f"aria2c output size mismatch: expected {sample_size}, got {size}"
+                )
+            return size, elapsed
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 async def main() -> None:
@@ -138,9 +262,18 @@ async def main() -> None:
             f"{count / 1048576:.1f} MiB · {elapsed:.2f}s · "
             f"{count / 1048576 / elapsed:.2f} MiB/s"
         )
+
+        # aria2c sees a local 64 MiB virtual file. The proxy translates its
+        # parallel Range requests to the real MP4, so it cannot fetch the rest.
+        aria_count, aria_elapsed = run_aria2c(media_url, final_page, sample)
         print(
-            f"[DONE] transferred={1 + sample * 2:,} bytes including 1-byte probe; "
-            "no media file saved and no full video downloaded."
+            f"[ARIA2C] PASS · split=32 · piece=2 MiB · "
+            f"{aria_count / 1048576:.1f} MiB · {aria_elapsed:.2f}s · "
+            f"{aria_count / 1048576 / aria_elapsed:.2f} MiB/s"
+        )
+        print(
+            f"[DONE] bounded transfers completed; aria2c sample was temporary and deleted; "
+            "no full video downloaded."
         )
 
 
