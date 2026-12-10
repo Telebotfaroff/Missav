@@ -46,6 +46,8 @@ class MediaBot:
         self._videos: dict[str, Video] = {}
         self._pages: dict[str, SearchPage] = {}
         self._batch_qualities: dict[str, tuple[str, ...]] = {}
+        self._batch_limits: dict[str, int | None] = {}
+        self._pending_batch_counts: dict[int, str] = {}
         self._pending_searches: dict[str, tuple[int, str]] = {}
         self._settings_path = self.download_dir / "bot-settings.json"
         self._user_settings = self._load_user_settings()
@@ -197,6 +199,21 @@ class MediaBot:
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
             text = (message.text or "").strip()
+            pending_token = self._pending_batch_counts.get(message.from_user.id)
+            if pending_token:
+                if not text.isdigit() or not 1 <= int(text) <= 500:
+                    return await message.reply_text("Send a number from 1 to 500 for the batch size.")
+                self._pending_batch_counts.pop(message.from_user.id, None)
+                self._batch_limits[pending_token] = int(text)
+                return await message.reply_text(
+                    f"✅ Custom batch size set to {text} videos.",
+                    reply_markup=InlineKeyboardMarkup([[
+                        InlineKeyboardButton(
+                            f"⬇️ Continue with {text} videos",
+                            callback_data=f"batch:{pending_token}",
+                        )
+                    ]]),
+                )
             match = URL_RE.search(text)
             if match:
                 await self._handle_url(message, match.group(0).rstrip(").,]"))
@@ -269,6 +286,40 @@ class MediaBot:
                 return await query.message.reply_text("Invalid quality selection.")
             await self._download_and_upload(query.message, video, quality)
 
+        @self.app.on_callback_query(filters.regex(r"^batchlimit:"))
+        async def batch_limit_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            _, token, raw_limit = query.data.split(":")
+            page = self._pages.get(token)
+            if not page:
+                return await query.answer("This batch expired.", show_alert=True)
+            limit = min(int(raw_limit), len(page.items))
+            self._batch_limits[token] = limit
+            await query.answer(f"Selected first {limit} videos.")
+            await query.message.reply_text(
+                f"📦 Ready to process the first {limit} of {len(page.items)} videos.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton(
+                        f"⬇️ Continue with {limit} videos",
+                        callback_data=f"batch:{token}",
+                    )
+                ]]),
+            )
+
+        @self.app.on_callback_query(filters.regex(r"^batchcustom:"))
+        async def batch_custom_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            token = query.data.split(":", 1)[1]
+            if token not in self._pages:
+                return await query.answer("This batch expired.", show_alert=True)
+            self._pending_batch_counts[query.from_user.id] = token
+            await query.answer()
+            await query.message.reply_text(
+                f"🔢 Send the number of videos to download (1–{len(self._pages[token].items)})."
+            )
+
         @self.app.on_callback_query(filters.regex(r"^batch:"))
         async def batch_callback(_client, query):
             if not self._allowed(query.from_user.id):
@@ -313,7 +364,7 @@ class MediaBot:
                 return await query.message.reply_text("This batch expired. Send the page URL again.")
             labels = self._batch_qualities.get(token, ())
             preferred = labels[int(choice)] if choice != "best" and choice.isdigit() and int(choice) < len(labels) else None
-            await self._run_batch(query.message, page, preferred)
+            await self._run_batch(query.message, page, preferred, self._batch_limits.get(token))
 
     async def _handle_search(self, message, query: str) -> None:
         if not query:
@@ -397,7 +448,8 @@ class MediaBot:
             next_url = url
             remaining_url = None
             page_number = 0
-            for page_number in range(1, 11):
+            max_pages = 30 if site == "1porn" else 10
+            for page_number in range(1, max_pages + 1):
                 if next_url in seen_pages:
                     remaining_url = None
                     break
@@ -413,7 +465,7 @@ class MediaBot:
                 next_url = page.next_url
                 remaining_url = next_url
                 await status.edit_text(
-                    f"🔍 Scanning {site} · page {page_number}/10\n"
+                    f"🔍 Scanning {site} · page {page_number}/{max_pages}\n"
                     f"Videos discovered: {len(collected)}"
                 )
             if not collected:
@@ -429,10 +481,19 @@ class MediaBot:
             )
             token = uuid.uuid4().hex[:10]
             self._pages[token] = page
-            buttons = [[InlineKeyboardButton(
-                f"⬇️ Download all {len(page.items)} videos",
-                callback_data=f"batch:{token}",
-            )]]
+            self._batch_limits[token] = None
+            buttons = [
+                [InlineKeyboardButton("⬇️ Download all videos", callback_data=f"batch:{token}")],
+                [
+                    InlineKeyboardButton("First 5", callback_data=f"batchlimit:{token}:5"),
+                    InlineKeyboardButton("First 10", callback_data=f"batchlimit:{token}:10"),
+                    InlineKeyboardButton("First 20", callback_data=f"batchlimit:{token}:20"),
+                ],
+                [
+                    InlineKeyboardButton("First 50", callback_data=f"batchlimit:{token}:50"),
+                    InlineKeyboardButton("Custom N", callback_data=f"batchcustom:{token}"),
+                ],
+            ]
             for video in page.items[:10]:
                 video_token = uuid.uuid4().hex[:10]
                 self._videos[video_token] = video
@@ -444,14 +505,23 @@ class MediaBot:
             await status.edit_text(
                 f"📚 **Page scan complete**\nSite: {site}\n"
                 f"Pages scanned: {page_number}\nVideos found: {len(page.items)}"
-                f"{suffix}\nChoose a video or download the page batch:",
+                f"{suffix}\nChoose how many videos to download, or open an individual video:",
                 reply_markup=InlineKeyboardMarkup(buttons),
             )
         except Exception as exc:
             log.exception("URL listing failed")
             await status.edit_text(f"❌ Could not scan this page: {exc}")
 
-    async def _run_batch(self, message, page: SearchPage, preferred_quality: str | None = None) -> None:
+    async def _run_batch(self, message, page: SearchPage, preferred_quality: str | None = None, limit: int | None = None) -> None:
+        if limit is not None:
+            page = SearchPage(
+                site=page.site,
+                query=page.query,
+                items=page.items[:limit],
+                page=page.page,
+                has_next=page.has_next,
+                next_url=page.next_url,
+            )
         if self.upload_chat_id is None:
             await message.reply_text(
                 "⚙️ Set UPLOAD_CHAT_ID to the shared Telegram channel before starting a batch."
