@@ -44,6 +44,7 @@ class MediaBot:
         self.download_dir.mkdir(parents=True, exist_ok=True)
         self._videos: dict[str, Video] = {}
         self._pages: dict[str, SearchPage] = {}
+        self._batch_qualities: dict[str, tuple[str, ...]] = {}
         self.app = Client(
             "missav-bot",
             api_id=api_id,
@@ -166,12 +167,47 @@ class MediaBot:
         async def batch_callback(_client, query):
             if not self._allowed(query.from_user.id):
                 return await query.answer("Access denied.", show_alert=True)
-            await query.answer("Starting batch…")
+            await query.answer("Checking available qualities…")
             token = query.data.split(":", 1)[1]
             page = self._pages.get(token)
             if not page:
                 return await query.message.reply_text("This batch expired. Send the page URL again.")
-            await self._run_batch(query.message, page)
+            try:
+                first = await self.registry.get(page.items[0].site).get_video(page.items[0].url)
+                labels = tuple(dict.fromkeys(q.label for q in first.qualities))
+                self._batch_qualities[token] = labels
+                buttons = [[InlineKeyboardButton(
+                    "⭐ Best available for each video",
+                    callback_data=f"batchrun:{token}:best",
+                )]]
+                for index, label in enumerate(labels[:6]):
+                    buttons.append([InlineKeyboardButton(
+                        f"⬇️ {label} (fallback if unavailable)",
+                        callback_data=f"batchrun:{token}:{index}",
+                    )])
+                if not labels:
+                    return await query.message.reply_text("No downloadable quality found on the first video.")
+                await query.message.reply_text(
+                    f"📦 **Batch quality**\\n{len(page.items)} videos detected. "
+                    "Choose a preferred quality; videos without it use their best available quality.",
+                    reply_markup=InlineKeyboardMarkup(buttons),
+                )
+            except Exception as exc:
+                log.exception("Batch quality discovery failed")
+                await query.message.reply_text(f"Could not inspect batch qualities: {exc}")
+
+        @self.app.on_callback_query(filters.regex(r"^batchrun:"))
+        async def batch_run_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            await query.answer("Starting batch…")
+            _, token, choice = query.data.split(":")
+            page = self._pages.get(token)
+            if not page:
+                return await query.message.reply_text("This batch expired. Send the page URL again.")
+            labels = self._batch_qualities.get(token, ())
+            preferred = labels[int(choice)] if choice != "best" and choice.isdigit() and int(choice) < len(labels) else None
+            await self._run_batch(query.message, page, preferred)
 
     async def _handle_search(self, message, query: str) -> None:
         if not query:
@@ -280,7 +316,7 @@ class MediaBot:
             log.exception("URL listing failed")
             await status.edit_text(f"❌ Could not scan this page: {exc}")
 
-    async def _run_batch(self, message, page: SearchPage) -> None:
+    async def _run_batch(self, message, page: SearchPage, preferred_quality: str | None = None) -> None:
         status = await message.reply_text(f"📦 Batch started · {len(page.items)} videos")
         completed = 0
         failed = 0
@@ -290,7 +326,10 @@ class MediaBot:
                 if not detail.qualities:
                     failed += 1
                     continue
-                quality = detail.qualities[0]
+                quality = next(
+                    (item for item in detail.qualities if preferred_quality and item.label.casefold() == preferred_quality.casefold()),
+                    detail.qualities[0],
+                )
                 await status.edit_text(
                     f"📦 Batch {index}/{len(page.items)}\n🎬 {detail.title}\n"
                     f"⬇️ Downloading {quality.label}…"
