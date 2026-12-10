@@ -8,7 +8,8 @@ from missav.sites.neporn.adapter import NepornAdapter
 
 
 class FakeResponse:
-    headers = {"content-length": "16"}
+    def __init__(self):
+        self.headers = {"content-length": "16"}
 
     async def aiter_bytes(self, chunk_size):
         yield b"0000ftypisom0000"
@@ -58,7 +59,8 @@ async def test_neporn_download_rejects_quality_not_in_video(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_neporn_download_rejects_non_mp4_and_removes_file(tmp_path: Path):
     class HtmlResponse:
-        headers = {"content-length": "20"}
+        def __init__(self):
+            self.headers = {"content-length": "20"}
 
         async def aiter_bytes(self, chunk_size):
             yield b"<html>blocked</html>"
