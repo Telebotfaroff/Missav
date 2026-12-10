@@ -25,3 +25,19 @@ def test_search_parser_returns_normalized_video_results():
     assert result.items[0].video_id == "456"
     assert result.has_next is True
     assert result.next_url == "https://neporn.com/search/?q=test&page=2"
+
+
+
+def test_video_url_rejects_lookalike_external_host():
+    from missav.sites.neporn.adapter import NepornAdapter
+
+    class DummyHttp:
+        async def get(self, url):
+            raise AssertionError("External URL must be rejected before making a request")
+
+    adapter = NepornAdapter(DummyHttp())
+    import pytest
+
+    with pytest.raises(ValueError, match="must belong"):
+        import asyncio
+        asyncio.run(adapter.get_video("https://neporn.com.evil.example/video/1/test/"))
