@@ -181,10 +181,22 @@ def parse_video_detail(html: str, page_url: str, base_url: str) -> dict:
     title = title or video_object.get("name") or "Untitled video"
 
     thumbnail = None
-    og_image = soup.select_one('meta[property="og:image"]')
-    if isinstance(og_image, Tag):
-        thumbnail = og_image.get("content")
+    for selector in (
+        'meta[property="og:image"]',
+        'meta[name="twitter:image"]',
+        'meta[property="twitter:image"]',
+        'link[rel="image_src"]',
+    ):
+        image_node = soup.select_one(selector)
+        if isinstance(image_node, Tag):
+            thumbnail = image_node.get("content") or image_node.get("href")
+            if thumbnail:
+                break
     thumbnail = thumbnail or video_object.get("thumbnailUrl")
+    if not thumbnail:
+        poster = soup.select_one("video[poster], video source[poster]")
+        if isinstance(poster, Tag):
+            thumbnail = poster.get("poster")
     if isinstance(thumbnail, list):
         thumbnail = thumbnail[0] if thumbnail else None
 
