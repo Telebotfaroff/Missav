@@ -1,6 +1,4 @@
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
-
 import pytest
 
 from missav.sites.oneporn.adapter import OnePornAdapter
