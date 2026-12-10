@@ -372,11 +372,14 @@ class MediaBot:
         async def edit_status(text: str, *, force: bool = False) -> None:
             nonlocal last_edit
             now = time.monotonic()
-            if not force and now - last_edit < 4.0:
-                return
+            elapsed = now - last_edit
+            if elapsed < 4.0:
+                if not force:
+                    return
+                await asyncio.sleep(4.0 - elapsed)
             try:
                 await status.edit_text(text, disable_web_page_preview=True)
-                last_edit = now
+                last_edit = time.monotonic()
             except Exception as exc:  # noqa: BLE001 - Telegram progress edits are best-effort
                 log.debug("Status edit skipped (rate limit or unchanged message): %s", exc)
 
