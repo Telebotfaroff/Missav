@@ -253,7 +253,7 @@ class OnePornAdapter(SiteAdapter):
     ) -> DownloadResult:
         if video.site != self.site_id or quality not in video.qualities:
             raise ValueError("Selected quality must belong to a 1PORN video")
-        _checked_url(quality.url, video.url)
+        _media_url(quality.url, video.url)
         result = await StreamingDownloader(
             self.http, workers=32, range_chunk_size=2 * 1024 * 1024
         ).download(
