@@ -1,0 +1,317 @@
+"""Telegram bot interface powered by WZGram (Pyrogram-compatible API)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import tempfile
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import urlparse
+
+from wzgram import Client, filters
+from wzgram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from missav.core.http import HttpClient
+from missav.core.models import SearchPage, Video
+from missav.core.registry import SiteRegistry
+from missav.sites.neporn.adapter import NepornAdapter
+from missav.sites.oneporn.adapter import OnePornAdapter
+
+log = logging.getLogger(__name__)
+URL_RE = re.compile(r"https?://\S+", re.I)
+
+
+class MediaBot:
+    def __init__(
+        self,
+        *,
+        bot_token: str,
+        api_id: int,
+        api_hash: str,
+        owner_ids: tuple[int, ...] = (),
+        upload_chat_id: int | str | None = None,
+        download_dir: str = "downloads",
+    ) -> None:
+        self.http = HttpClient(timeout=35, max_connections=48)
+        self.registry = SiteRegistry()
+        self.registry.register(NepornAdapter(self.http))
+        self.registry.register(OnePornAdapter(self.http))
+        self.owner_ids = set(owner_ids)
+        self.upload_chat_id = upload_chat_id
+        self.download_dir = Path(download_dir)
+        self.download_dir.mkdir(parents=True, exist_ok=True)
+        self._videos: dict[str, Video] = {}
+        self._pages: dict[str, SearchPage] = {}
+        self.app = Client(
+            "missav-bot",
+            api_id=api_id,
+            api_hash=api_hash,
+            bot_token=bot_token,
+            workers=16,
+        )
+        self._register_handlers()
+
+    def _allowed(self, user_id: int) -> bool:
+        return not self.owner_ids or user_id in self.owner_ids
+
+    def _register_handlers(self) -> None:
+        @self.app.on_message(filters.private & filters.command(["start", "help"]))
+        async def start_handler(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+            keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔎 Search all sites", callback_data="search:all"),
+                 InlineKeyboardButton("🌐 Sites", callback_data="sites")],
+                [InlineKeyboardButton("📥 Downloads help", callback_data="help:downloads")],
+            ])
+            await message.reply_text(
+                "🎬 **MEDIA BOT**\n\nSearch Neporn and 1PORN, or send a supported "
+                "video, model, studio, category or listing URL to start downloading.",
+                reply_markup=keyboard,
+            )
+
+        @self.app.on_message(filters.private & filters.command("sites"))
+        async def sites_handler(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+            await message.reply_text(
+                "🌐 **Enabled websites**\n\n• Neporn\n• 1PORN\n\n"
+                "Send a search phrase to search both sites, or send a page URL."
+            )
+
+        @self.app.on_callback_query(filters.regex(r"^sites$"))
+        async def sites_callback(_client, query):
+            await query.answer()
+            await query.message.edit_text("🌐 **Enabled websites**\n\n• Neporn\n• 1PORN")
+
+        @self.app.on_callback_query(filters.regex(r"^help:downloads$"))
+        async def help_callback(_client, query):
+            await query.answer()
+            await query.message.edit_text(
+                "📥 **How to download**\n\n"
+                "• Send a search phrase to search both sites.\n"
+                "• Send a video URL for one video.\n"
+                "• Send a model/channel/category/listing URL for a batch.\n"
+                "• Choose a result, then choose its quality."
+            )
+
+        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "sites"]))
+        async def text_handler(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+            text = (message.text or "").strip()
+            match = URL_RE.search(text)
+            if match:
+                await self._handle_url(message, match.group(0).rstrip(").,]"))
+            else:
+                await self._handle_search(message, text)
+
+        @self.app.on_callback_query(filters.regex(r"^video:"))
+        async def video_callback(_client, query):
+            await query.answer("Loading video details…")
+            token = query.data.split(":", 1)[1]
+            video = self._videos.get(token)
+            if not video:
+                return await query.message.reply_text("This selection expired. Send the link or search again.")
+            try:
+                adapter = self.registry.get(video.site)
+                detail = await adapter.get_video(video.url)
+                if not detail.qualities:
+                    return await query.message.reply_text(
+                        f"⚠️ No downloadable MP4 quality was found for **{detail.title}**."
+                    )
+                self._videos[token] = detail
+                buttons = [
+                    [InlineKeyboardButton(
+                        f"⬇️ {quality.label}",
+                        callback_data=f"quality:{token}:{index}",
+                    )]
+                    for index, quality in enumerate(detail.qualities[:8])
+                ]
+                await query.message.reply_text(
+                    f"🎬 **{detail.title}**\n🌐 {detail.site}\n"
+                    f"🎭 {', '.join(detail.models) if detail.models else 'Model details unavailable'}\n"
+                    "Choose quality:",
+                    reply_markup=InlineKeyboardMarkup(buttons),
+                )
+            except Exception as exc:
+                log.exception("Video detail failed")
+                await query.message.reply_text(f"❌ Could not read video details: {exc}")
+
+        @self.app.on_callback_query(filters.regex(r"^quality:"))
+        async def quality_callback(_client, query):
+            await query.answer("Starting download…")
+            _, token, raw_index = query.data.split(":")
+            video = self._videos.get(token)
+            if not video:
+                return await query.message.reply_text("This selection expired. Please send the URL again.")
+            try:
+                index = int(raw_index)
+                quality = video.qualities[index]
+            except (ValueError, IndexError):
+                return await query.message.reply_text("Invalid quality selection.")
+            await self._download_and_upload(query.message, video, quality)
+
+        @self.app.on_callback_query(filters.regex(r"^batch:"))
+        async def batch_callback(_client, query):
+            await query.answer("Starting batch…")
+            token = query.data.split(":", 1)[1]
+            page = self._pages.get(token)
+            if not page:
+                return await query.message.reply_text("This batch expired. Send the page URL again.")
+            await self._run_batch(query.message, page)
+
+    async def _handle_search(self, message, query: str) -> None:
+        if not query:
+            return await message.reply_text("Send a search phrase or a Neporn / 1PORN URL.")
+        status = await message.reply_text("🔎 Searching Neporn and 1PORN…")
+        async def one(site: str):
+            try:
+                return await self.registry.get(site).search(query)
+            except Exception as exc:
+                log.warning("%s search failed: %s", site, exc)
+                return None
+        pages = await asyncio.gather(one("neporn"), one("1porn"))
+        videos = [video for page in pages if page for video in page.items]
+        if not videos:
+            return await status.edit_text("No results found, or both sites are temporarily unavailable.")
+        buttons = []
+        for video in videos[:20]:
+            token = uuid.uuid4().hex[:10]
+            self._videos[token] = video
+            buttons.append([InlineKeyboardButton(
+                f"{video.site.upper()} · {video.title[:48]}",
+                callback_data=f"video:{token}",
+            )])
+        await status.edit_text(
+            f"🔎 **Results for:** {query}\nFound {len(videos)} result(s). Choose a video:",
+            reply_markup=InlineKeyboardMarkup(buttons),
+        )
+
+    async def _handle_url(self, message, url: str) -> None:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        site = "neporn" if host == "neporn.com" else "1porn" if host in {"1porn.tv", "www.1porn.tv"} else None
+        if not site:
+            return await message.reply_text("❌ Only Neporn and 1PORN links are supported.")
+        adapter = self.registry.get(site)
+        path = parsed.path.lower()
+        is_video = "/video/" in path if site == "neporn" else "/videos/" in path
+        if is_video:
+            token = uuid.uuid4().hex[:10]
+            self._videos[token] = Video(site, url, "Loading…", url)
+            keyboard = InlineKeyboardMarkup([[
+                InlineKeyboardButton("🎬 Load video & qualities", callback_data=f"video:{token}")
+            ]])
+            return await message.reply_text(f"Detected a {site} video URL.", reply_markup=keyboard)
+        if not hasattr(adapter, "list_page"):
+            return await message.reply_text("This page type is not supported by the site adapter yet.")
+        status = await message.reply_text(f"🔍 Scanning {site} page…")
+        try:
+            page = await adapter.list_page(url)
+            if not page.items:
+                return await status.edit_text(
+                    "No video entries found on this page. The page layout may need a site-specific parser."
+                )
+            token = uuid.uuid4().hex[:10]
+            self._pages[token] = page
+            buttons = [[InlineKeyboardButton(
+                f"⬇️ Download all {len(page.items)} videos",
+                callback_data=f"batch:{token}",
+            )]]
+            for video in page.items[:10]:
+                video_token = uuid.uuid4().hex[:10]
+                self._videos[video_token] = video
+                buttons.append([InlineKeyboardButton(
+                    f"{video.site.upper()} · {video.title[:42]}",
+                    callback_data=f"video:{video_token}",
+                )])
+            suffix = "\nMore pages are available; send the next-page URL to scan it." if page.has_next else ""
+            await status.edit_text(
+                f"📚 **Page scan complete**\nSite: {site}\nVideos found: {len(page.items)}"
+                f"{suffix}\nChoose a video or download the page batch:",
+                reply_markup=InlineKeyboardMarkup(buttons),
+            )
+        except Exception as exc:
+            log.exception("URL listing failed")
+            await status.edit_text(f"❌ Could not scan this page: {exc}")
+
+    async def _run_batch(self, message, page: SearchPage) -> None:
+        status = await message.reply_text(f"📦 Batch started · {len(page.items)} videos")
+        completed = 0
+        failed = 0
+        for index, video in enumerate(page.items, 1):
+            try:
+                detail = await self.registry.get(video.site).get_video(video.url)
+                if not detail.qualities:
+                    failed += 1
+                    continue
+                quality = detail.qualities[0]
+                await status.edit_text(
+                    f"📦 Batch {index}/{len(page.items)}\n🎬 {detail.title}\n"
+                    f"⬇️ Downloading {quality.label}…"
+                )
+                await self._download_and_upload(status, detail, quality, reply=False)
+                completed += 1
+            except Exception:
+                failed += 1
+                log.exception("Batch item failed: %s", video.url)
+        await status.edit_text(
+            f"✅ Batch finished\nUploaded: {completed}\nFailed/skipped: {failed}"
+        )
+
+    async def _download_and_upload(self, message, video: Video, quality, *, reply: bool = True) -> None:
+        chat_id = self.upload_chat_id or message.chat.id
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", video.title).strip("._")[:90] or "video"
+        suffix = ".mp4"
+        target = self.download_dir / f"{safe_name}_{uuid.uuid4().hex[:6]}{suffix}"
+        status = await message.reply_text(
+            f"⬇️ **Downloading**\n{video.title}\nQuality: {quality.label}"
+        ) if reply else message
+        last_edit = 0.0
+        async def progress(event):
+            nonlocal last_edit
+            now = time.monotonic()
+            if now - last_edit < 4 and event.percent != 100:
+                return
+            last_edit = now
+            pct = f"{event.percent:.1f}%" if event.percent is not None else "—"
+            speed = event.speed_bytes_per_second / (1024 * 1024)
+            try:
+                await status.edit_text(
+                    f"⬇️ **Downloading** · {pct}\n{video.title}\n"
+                    f"Speed: {speed:.2f} MiB/s"
+                )
+            except Exception:
+                pass
+        try:
+            await self.registry.get(video.site).download_quality(
+                video, quality, target, progress=progress
+            )
+            await status.edit_text(f"⬆️ **Uploading**\n{video.title}\nQuality: {quality.label}")
+            caption = f"🎬 {video.title}\n🌐 Source: {video.site}\n🎞 Quality: {quality.label}"
+            await self.app.send_video(
+                chat_id=chat_id,
+                video=str(target),
+                caption=caption,
+                supports_streaming=True,
+            )
+            await status.edit_text(f"✅ Completed · {video.title}")
+        except Exception as exc:
+            log.exception("Download/upload failed")
+            await status.edit_text(f"❌ Failed: {exc}")
+            raise
+        finally:
+            target.unlink(missing_ok=True)
+
+    async def run(self) -> None:
+        try:
+            await self.app.start()
+            log.info("Missav bot started; sites=%s", ", ".join(self.registry.list_sites()))
+            await asyncio.Event().wait()
+        finally:
+            await self.app.stop()
+            await self.http.aclose()
