@@ -58,7 +58,7 @@ async def test_neporn_download_rejects_quality_not_in_video(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_neporn_download_rejects_non_mp4_and_removes_file(tmp_path: Path):
     class HtmlResponse:
-        headers = {"content-length": "16"}
+        headers = {"content-length": "20"}
 
         async def aiter_bytes(self, chunk_size):
             yield b"<html>blocked</html>"
