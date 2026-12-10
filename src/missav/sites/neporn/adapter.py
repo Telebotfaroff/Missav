@@ -97,7 +97,9 @@ class NepornAdapter(SiteAdapter):
         if parsed.scheme != "https" or parsed.hostname != "neporn.com":
             raise ValueError("Neporn download URL must belong to https://neporn.com")
 
-        result = await StreamingDownloader(self.http).download(
+        result = await StreamingDownloader(
+            self.http, workers=32, range_chunk_size=8 * 1024 * 1024
+        ).download(
             quality,
             destination,
             progress=progress,
