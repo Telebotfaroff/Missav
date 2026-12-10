@@ -581,6 +581,7 @@ class MediaBot:
             f"📥 DOWNLOAD QUEUED\n{video.title}\n🌐 {video.site.upper()} · {quality.label}"
         ) if reply else message
         last_edit = 0.0
+        status_edit_lock = asyncio.Lock()
         last_upload_bytes = 0
         last_upload_time = time.monotonic()
 
@@ -590,17 +591,45 @@ class MediaBot:
 
         async def edit_status(text: str, *, force: bool = False) -> None:
             nonlocal last_edit
-            now = time.monotonic()
-            elapsed = now - last_edit
-            if elapsed < 4.0:
-                if not force:
-                    return
-                await asyncio.sleep(4.0 - elapsed)
-            try:
-                await status.edit_text(text, disable_web_page_preview=True)
-                last_edit = time.monotonic()
-            except Exception as exc:  # noqa: BLE001 - Telegram progress edits are best-effort
-                log.debug("Status edit skipped (rate limit or unchanged message): %s", exc)
+            # Progress callbacks can arrive concurrently. Serialize the check and
+            # edit together so they cannot all pass the throttle with a stale time.
+            async with status_edit_lock:
+                elapsed = time.monotonic() - last_edit
+                if elapsed < 4.0:
+                    if not force:
+                        return
+                    await asyncio.sleep(4.0 - elapsed)
+
+                try:
+                    await status.edit_text(text, disable_web_page_preview=True)
+                    last_edit = time.monotonic()
+                except Exception as exc:  # noqa: BLE001 - Telegram progress edits are best-effort
+                    # Pyrogram/WZGram normally auto-waits for short FloodWaits.
+                    # If one reaches this layer, honor it and retry this update once.
+                    if type(exc).__name__ == "FloodWait":
+                        wait_seconds = (
+                            getattr(exc, "value", None)
+                            or getattr(exc, "x", None)
+                            or getattr(exc, "seconds", None)
+                        )
+                        if wait_seconds is not None:
+                            wait_seconds = max(0.0, float(wait_seconds))
+                            log.warning(
+                                "Telegram progress edit was rate limited; retrying after %.1fs",
+                                wait_seconds,
+                            )
+                            await asyncio.sleep(wait_seconds + 0.25)
+                            try:
+                                await status.edit_text(text, disable_web_page_preview=True)
+                                last_edit = time.monotonic()
+                                return
+                            except Exception as retry_exc:  # noqa: BLE001
+                                log.debug(
+                                    "Progress edit retry skipped: %s",
+                                    retry_exc,
+                                )
+                                return
+                    log.debug("Status edit skipped (rate limit or unchanged message): %s", exc)
 
         try:
             await edit_status(
