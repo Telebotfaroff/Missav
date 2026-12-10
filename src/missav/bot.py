@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -45,6 +46,9 @@ class MediaBot:
         self._videos: dict[str, Video] = {}
         self._pages: dict[str, SearchPage] = {}
         self._batch_qualities: dict[str, tuple[str, ...]] = {}
+        self._pending_searches: dict[str, tuple[int, str]] = {}
+        self._settings_path = self.download_dir / "bot-settings.json"
+        self._user_settings = self._load_user_settings()
         self.app = Client(
             "missav-bot",
             api_id=api_id,
@@ -56,6 +60,38 @@ class MediaBot:
 
     def _allowed(self, user_id: int) -> bool:
         return not self.owner_ids or user_id in self.owner_ids
+
+    def _load_user_settings(self) -> dict[str, dict[str, str]]:
+        try:
+            data = json.loads(self._settings_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {
+                    str(user_id): {"search_site": value.get("search_site", "both")}
+                    for user_id, value in data.items()
+                    if isinstance(value, dict)
+                    and value.get("search_site", "both") in {"both", "neporn", "1porn"}
+                }
+        except (OSError, json.JSONDecodeError):
+            pass
+        return {}
+
+    def _default_search_site(self, user_id: int) -> str:
+        return self._user_settings.get(str(user_id), {}).get("search_site", "both")
+
+    def _set_default_search_site(self, user_id: int, site: str) -> None:
+        if site not in {"both", "neporn", "1porn"}:
+            raise ValueError("Unsupported search site")
+        self._user_settings[str(user_id)] = {"search_site": site}
+        temporary = self._settings_path.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps(self._user_settings, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temporary.replace(self._settings_path)
+
+    @staticmethod
+    def _site_label(site: str) -> str:
+        return {"both": "Both sites", "neporn": "Neporn", "1porn": "1PORN"}[site]
 
     def _register_handlers(self) -> None:
         @self.app.on_message(filters.private & filters.command(["start", "help"]))
@@ -78,8 +114,41 @@ class MediaBot:
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
             await message.reply_text(
-                "🌐 **Enabled websites**\n\n• Neporn\n• 1PORN\n\n"
-                "Send a search phrase to search both sites, or send a page URL."
+                "🌐 **Enabled websites**\\n\\n• Neporn\\n• 1PORN\\n\\n"
+                "Use /site to choose your default search site."
+            )
+
+        @self.app.on_message(filters.private & filters.command("site"))
+        async def site_settings_handler(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+            current = self._default_search_site(message.from_user.id)
+            buttons = [
+                [InlineKeyboardButton(
+                    ("✓ " if site == current else "") + self._site_label(site),
+                    callback_data=f"sitepref:{site}",
+                )]
+                for site in ("both", "neporn", "1porn")
+            ]
+            await message.reply_text(
+                f"⚙️ **Default search site**\\nCurrent: **{self._site_label(current)}**\\n\\n"
+                "Choose which website(s) plain-text searches should use by default:",
+                reply_markup=InlineKeyboardMarkup(buttons),
+            )
+
+        @self.app.on_callback_query(filters.regex(r"^sitepref:"))
+        async def site_preference_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            site = query.data.split(":", 1)[1]
+            if site not in {"both", "neporn", "1porn"}:
+                return await query.answer("Invalid site.", show_alert=True)
+            self._set_default_search_site(query.from_user.id, site)
+            await query.answer("Default saved.")
+            await query.message.edit_text(
+                f"✅ **Default search site updated**\\n"
+                f"New default: **{self._site_label(site)}**\\n"
+                "You can still choose a different site for an individual search."
             )
 
         @self.app.on_callback_query(filters.regex(r"^sites$"))
@@ -102,7 +171,7 @@ class MediaBot:
                 "• Choose a result, then choose its quality."
             )
 
-        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "sites"]))
+        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "sites", "site"]))
         async def text_handler(_client, message):
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
@@ -112,6 +181,22 @@ class MediaBot:
                 await self._handle_url(message, match.group(0).rstrip(").,]"))
             else:
                 await self._handle_search(message, text)
+
+        @self.app.on_callback_query(filters.regex(r"^searchsite:"))
+        async def search_site_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            _, token, selected = query.data.split(":")
+            pending = self._pending_searches.get(token)
+            if not pending or pending[0] != query.from_user.id:
+                return await query.answer("This search selection expired. Send the search again.", show_alert=True)
+            if selected == "default":
+                selected = self._default_search_site(query.from_user.id)
+            if selected not in {"both", "neporn", "1porn"}:
+                return await query.answer("Invalid site.", show_alert=True)
+            self._pending_searches.pop(token, None)
+            await query.answer(f"Searching {self._site_label(selected)}…")
+            await self._execute_search(query.message, pending[1], selected)
 
         @self.app.on_callback_query(filters.regex(r"^video:"))
         async def video_callback(_client, query):
@@ -212,17 +297,44 @@ class MediaBot:
     async def _handle_search(self, message, query: str) -> None:
         if not query:
             return await message.reply_text("Send a search phrase or a Neporn / 1PORN URL.")
-        status = await message.reply_text("🔎 Searching Neporn and 1PORN…")
+        token = uuid.uuid4().hex[:10]
+        self._pending_searches[token] = (message.from_user.id, query)
+        default_site = self._default_search_site(message.from_user.id)
+        buttons = [
+            [InlineKeyboardButton(
+                f"⭐ Use default · {self._site_label(default_site)}",
+                callback_data=f"searchsite:{token}:default",
+            )],
+            [
+                InlineKeyboardButton("Neporn", callback_data=f"searchsite:{token}:neporn"),
+                InlineKeyboardButton("1PORN", callback_data=f"searchsite:{token}:1porn"),
+            ],
+            [InlineKeyboardButton("🔎 Both sites", callback_data=f"searchsite:{token}:both")],
+        ]
+        await message.reply_text(
+            f"🔎 **Search:** {query}\\nChoose where to search:",
+            reply_markup=InlineKeyboardMarkup(buttons),
+        )
+
+    async def _execute_search(self, status, query: str, selected_site: str) -> None:
+        sites = ("neporn", "1porn") if selected_site == "both" else (selected_site,)
+        await status.edit_text(
+            f"🔎 Searching **{self._site_label(selected_site)}**…"
+        )
+
         async def one(site: str):
             try:
                 return await self.registry.get(site).search(query)
             except Exception as exc:  # noqa: BLE001 - isolate failures per website
                 log.warning("%s search failed: %s", site, exc)
                 return None
-        pages = await asyncio.gather(one("neporn"), one("1porn"))
+
+        pages = await asyncio.gather(*(one(site) for site in sites))
         videos = [video for page in pages if page for video in page.items]
         if not videos:
-            return await status.edit_text("No results found, or both sites are temporarily unavailable.")
+            return await status.edit_text(
+                f"No results found on {self._site_label(selected_site)}, or the site is temporarily unavailable."
+            )
         buttons = []
         for video in videos[:20]:
             token = uuid.uuid4().hex[:10]
@@ -232,7 +344,9 @@ class MediaBot:
                 callback_data=f"video:{token}",
             )])
         await status.edit_text(
-            f"🔎 **Results for:** {query}\nFound {len(videos)} result(s). Choose a video:",
+            f"🔎 **Results for:** {query}\\n"
+            f"🌐 Searched: {self._site_label(selected_site)}\\n"
+            f"Found {len(videos)} result(s). Choose a video:",
             reply_markup=InlineKeyboardMarkup(buttons),
         )
 
