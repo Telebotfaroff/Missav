@@ -9,12 +9,11 @@ from urllib.parse import urlencode, urljoin, urlparse
 from bs4 import BeautifulSoup, Tag
 
 from missav.core.downloader import DownloadResult, ProgressCallback, StreamingDownloader
-from missav.core.http import HttpClient
 from missav.core.models import SearchPage, Video, VideoQuality
 from missav.sites.base import SiteAdapter
 
 _ALLOWED_HOSTS = {"1porn.tv", "www.1porn.tv"}
-_VIDEO_PATH = re.compile(r"/videos/([^/?#]+)", re.I)
+_VIDEO_PATH = re.compile(r"/videos/([^/?#]+)", re.IGNORECASE)
 
 
 def _checked_url(value: str, base: str) -> str:
@@ -47,7 +46,10 @@ class OnePornAdapter(SiteAdapter):
             href = anchor.get("href")
             if not href:
                 continue
-            url = _checked_url(str(href), page_url)
+            try:
+                url = _checked_url(str(href), page_url)
+            except ValueError:
+                continue
             if url in seen:
                 continue
             seen.add(url)
@@ -169,7 +171,7 @@ class OnePornAdapter(SiteAdapter):
             seen.add(media_url)
             label = str(source.get("label") or source.get("res") or "").strip()
             if not label:
-                match = re.search(r"(\d{3,4}p)", media_url, re.I)
+                match = re.search(r"(\d{3,4}p)", media_url, re.IGNORECASE)
                 label = match.group(1) if match else "Original"
             qualities.append(VideoQuality(label, media_url, headers={"Referer": final_url}))
 
