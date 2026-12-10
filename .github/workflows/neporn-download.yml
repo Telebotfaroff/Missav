@@ -1,0 +1,44 @@
+name: Neporn real MP4 download test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/live_neporn_download.py"
+      - ".github/workflows/neporn-download.yml"
+      - "src/missav/core/**"
+      - "src/missav/sites/neporn/**"
+      - "pyproject.toml"
+  workflow_dispatch:
+    inputs:
+      query:
+        description: Neporn search query
+        required: false
+        default: "audrey holiday"
+      max_mb:
+        description: Maximum allowed download size in MiB
+        required: false
+        default: "1024"
+
+permissions:
+  contents: read
+
+jobs:
+  live-download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install project
+        run: python -m pip install .
+      - name: Search, download and validate a real MP4
+        env:
+          NEPORN_TEST_QUERY: ${{ inputs.query || 'audrey holiday' }}
+          NEPORN_TEST_MAX_MB: ${{ inputs.max_mb || '1024' }}
+        run: python scripts/live_neporn_download.py
