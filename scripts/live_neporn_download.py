@@ -104,16 +104,10 @@ async def main() -> None:
         print(f"Selected quality: {quality.label}", flush=True)
         print(f"Hard sample limit: {requested_mib} MiB per benchmark", flush=True)
 
-        probe_started = time.perf_counter()
         probe_size, total_size = await fetch_range(
             http, quality.url, headers, 0, 0
         )
-        probe_elapsed = max(time.perf_counter() - probe_started, 0.001)
-        print(
-            f"Range support: PASS (206 Partial Content, 1-byte probe, "
-            f"Accept-Ranges={quality.headers.get('Accept-Ranges', 'not advertised') if quality.headers else 'not advertised'})",
-            flush=True,
-        )
+        print("Range support: PASS (HTTP 206 and valid Content-Range)", flush=True)
         print(f"Remote file size: {total_size / 1048576:.1f} MiB", flush=True)
 
         chunk_size = (sample_bytes + RANGE_WORKERS - 1) // RANGE_WORKERS
@@ -133,13 +127,13 @@ async def main() -> None:
         sequential_speed = sequential_bytes / sequential_elapsed / 1048576
 
         parallel_started = time.perf_counter()
-        results_parallel = await asyncio.gather(
+        parallel_results = await asyncio.gather(
             *(
                 fetch_range(http, quality.url, headers, start, end, total_size)
                 for start, end in ranges
             )
         )
-        parallel_bytes = sum(count for count, _ in results_parallel)
+        parallel_bytes = sum(count for count, _ in parallel_results)
         parallel_elapsed = max(time.perf_counter() - parallel_started, 0.001)
         parallel_speed = parallel_bytes / parallel_elapsed / 1048576
 
