@@ -25,11 +25,13 @@ Page scanning automatically follows up to 10 consecutive listing pages, deduplic
 
 ## Setup
 
-Python 3.11+:
+Python 3.11+ and FFmpeg/ffprobe (required for Telegram video metadata):
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
+# Ubuntu / Colab: install ffprobe (provided by FFmpeg)
+sudo apt-get update && sudo apt-get install -y ffmpeg
 pip install -e ".[dev]"
 cp .env.example .env
 ```
