@@ -200,17 +200,17 @@ class OnePornAdapter(SiteAdapter):
                     continue
 
         # Some templates use plain numbered links without a rel=next attribute.
-        current_match = re.search(r"(?:[?&]page=|/page/)(\\d+)", page_url, re.I)
+        current_match = re.search(r"(?:[?&]page=|/page/)(\d+)", page_url, re.I)
         current_page = int(current_match.group(1)) if current_match else 1
         candidates: list[tuple[int, str]] = []
         for node in soup.select('.pagination a[href], nav[aria-label*="pagination" i] a[href], .pager a[href]'):
             if not isinstance(node, Tag):
                 continue
             href = str(node.get("href") or "")
-            number_match = re.search(r"(?:[?&]page=|/page/)(\\d+)", href, re.I)
+            number_match = re.search(r"(?:[?&]page=|/page/)(\d+)", href, re.I)
             if not number_match:
                 label = _clean_text(node)
-                number_match = re.fullmatch(r"\\d+", label)
+                number_match = re.fullmatch(r"\d+", label)
                 if number_match and href:
                     number = int(label)
                 else:
