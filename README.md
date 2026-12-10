@@ -14,7 +14,7 @@ Each site has its own adapter. The bot does not register or query any other webs
 - Search both websites with one query.
 - Send an individual video URL to load its available qualities.
 - Send a model, studio/channel, category or listing URL to scan its video cards.
-- Select an individual result or download all videos found on the scanned page.
+- Select an individual result or download all videos found on the scanned pages. Batch downloads let you choose a preferred quality, with automatic fallback per video.
 - Download progress and Telegram upload through WZGram.
 - One shared upload destination for both websites when `UPLOAD_CHAT_ID` is configured.
 - Optional owner allow-list using `OWNER_IDS`.
