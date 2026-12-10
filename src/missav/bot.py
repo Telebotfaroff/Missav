@@ -101,6 +101,7 @@ class MediaBot:
             keyboard = InlineKeyboardMarkup([
                 [InlineKeyboardButton("🔎 Search all sites", callback_data="search:all"),
                  InlineKeyboardButton("🌐 Sites", callback_data="sites")],
+                [InlineKeyboardButton("⚙️ Search site settings", callback_data="site_settings")],
                 [InlineKeyboardButton("📥 Downloads help", callback_data="help:downloads")],
             ])
             await message.reply_text(
@@ -115,7 +116,7 @@ class MediaBot:
                 return await message.reply_text("⛔ Access denied.")
             await message.reply_text(
                 "🌐 **Enabled websites**\n\n• Neporn\n• 1PORN\n\n"
-                "Use /site to choose your default search site."
+                "Use the ⚙️ Search site settings button to choose your default."
             )
 
         @self.app.on_message(filters.private & filters.command("site"))
@@ -132,6 +133,25 @@ class MediaBot:
             ]
             await message.reply_text(
                 f"⚙️ **Default search site**\nCurrent: **{self._site_label(current)}**\n\n"
+                "Choose which website(s) plain-text searches should use by default:",
+                reply_markup=InlineKeyboardMarkup(buttons),
+            )
+
+        @self.app.on_callback_query(filters.regex(r"^site_settings$"))
+        async def site_settings_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            current = self._default_search_site(query.from_user.id)
+            buttons = [
+                [InlineKeyboardButton(
+                    ("✓ " if site == current else "") + self._site_label(site),
+                    callback_data=f"sitepref:{site}",
+                )]
+                for site in ("both", "neporn", "1porn")
+            ]
+            await query.answer()
+            await query.message.edit_text(
+                f"⚙️ **Default search site**\\nCurrent: **{self._site_label(current)}**\\n\\n"
                 "Choose which website(s) plain-text searches should use by default:",
                 reply_markup=InlineKeyboardMarkup(buttons),
             )
