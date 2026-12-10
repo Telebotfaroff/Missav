@@ -59,3 +59,94 @@ async def probe_video(path: str | Path, *, timeout: float = 30.0) -> dict[str, A
         "frame_rate": stream.get("avg_frame_rate"),
         "format_name": container.get("format_name"),
     }
+
+
+
+async def prepare_streamable_mp4(
+    path: str | Path,
+    *,
+    timeout: float = 180.0,
+) -> Path:
+    """Remux an MP4 with its index at the front for progressive Telegram playback."""
+    executable = shutil.which("ffmpeg")
+    if not executable:
+        raise RuntimeError(
+            "ffmpeg was not found. Install FFmpeg and restart the bot to prepare streamable videos."
+        )
+    target = Path(path)
+    temporary = target.with_name(f"{target.stem}.faststart.tmp.mp4")
+    process = await asyncio.create_subprocess_exec(
+        executable,
+        "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(target),
+        "-map", "0",
+        "-c", "copy",
+        "-movflags", "+faststart",
+        "-f", "mp4",
+        str(temporary),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        _stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        process.kill()
+        await process.communicate()
+        temporary.unlink(missing_ok=True)
+        raise RuntimeError("FFmpeg timed out while preparing the streamable MP4.") from None
+    if process.returncode != 0 or not temporary.exists() or temporary.stat().st_size == 0:
+        detail = stderr.decode("utf-8", errors="replace").strip()
+        temporary.unlink(missing_ok=True)
+        raise RuntimeError(f"FFmpeg could not prepare a streamable MP4: {detail[:400]}")
+    temporary.replace(target)
+    return target
+
+
+async def generate_video_thumbnail(
+    video_path: str | Path,
+    thumbnail_path: str | Path,
+    *,
+    timeout: float = 45.0,
+) -> Path:
+    """Create a Telegram-compatible JPEG thumbnail (max 320px, under 200 KiB)."""
+    executable = shutil.which("ffmpeg")
+    if not executable:
+        raise RuntimeError("ffmpeg was not found; cannot generate a Telegram video thumbnail.")
+    source = Path(video_path)
+    output = Path(thumbnail_path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    async def extract(at: str) -> tuple[int, bytes]:
+        process = await asyncio.create_subprocess_exec(
+            executable,
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", at,
+            "-i", str(source),
+            "-frames:v", "1",
+            "-vf", "scale=320:320:force_original_aspect_ratio=decrease",
+            "-q:v", "5",
+            "-f", "image2",
+            str(output),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            _stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.communicate()
+            raise RuntimeError("FFmpeg timed out while generating the video thumbnail.") from None
+        return process.returncode, stderr
+
+    code, stderr = await extract("1")
+    if code != 0 or not output.exists() or output.stat().st_size == 0:
+        output.unlink(missing_ok=True)
+        code, stderr = await extract("0")
+    if code != 0 or not output.exists() or output.stat().st_size == 0:
+        detail = stderr.decode("utf-8", errors="replace").strip()
+        output.unlink(missing_ok=True)
+        raise RuntimeError(f"FFmpeg could not generate a video thumbnail: {detail[:300]}")
+    if output.stat().st_size > 200 * 1024:
+        output.unlink(missing_ok=True)
+        raise RuntimeError("Generated Telegram thumbnail exceeds the 200 KiB limit.")
+    return output
