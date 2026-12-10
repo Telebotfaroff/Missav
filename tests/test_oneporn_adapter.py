@@ -140,3 +140,36 @@ def test_oneporn_duplicate_unlabeled_sources_get_distinct_labels():
     assert [quality.label for quality in qualities] == [
         "Unknown source 1", "Unknown source 2"
     ]
+
+
+
+def test_oneporn_next_url_finds_rel_next_and_numbered_pagination():
+    adapter = OnePornAdapter(FakeHttp([]))
+    rel_next = """
+      <nav class="pagination">
+        <a href="/models/sample/?page=1">1</a>
+        <a rel="next" href="/models/sample/?page=2">Next</a>
+      </nav>
+    """
+    assert adapter._next_url(
+        rel_next, "https://www.1porn.tv/models/sample/"
+    ) == "https://www.1porn.tv/models/sample/?page=2"
+
+    numbered = """
+      <div class="pagination">
+        <a href="/models/sample/?page=1">1</a>
+        <a href="/models/sample/?page=2">2</a>
+        <a href="/models/sample/?page=3">3</a>
+      </div>
+    """
+    assert adapter._next_url(
+        numbered, "https://www.1porn.tv/models/sample/?page=2"
+    ) == "https://www.1porn.tv/models/sample/?page=3"
+
+
+def test_oneporn_next_url_returns_none_on_last_page():
+    adapter = OnePornAdapter(FakeHttp([]))
+    html = '<div class="pagination"><a href="?page=1">1</a><span>2</span></div>'
+    assert adapter._next_url(
+        html, "https://www.1porn.tv/models/sample/?page=2"
+    ) is None
