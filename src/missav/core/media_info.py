@@ -103,6 +103,55 @@ async def prepare_streamable_mp4(
     return target
 
 
+async def prepare_website_thumbnail(
+    image_data: bytes,
+    thumbnail_path: str | Path,
+    *,
+    timeout: float = 30.0,
+) -> Path:
+    """Normalize a website post image into a Telegram-compatible JPEG thumbnail."""
+    executable = shutil.which("ffmpeg")
+    if not executable:
+        raise RuntimeError("ffmpeg was not found; cannot normalize the website thumbnail.")
+    if not image_data:
+        raise ValueError("Website thumbnail response was empty.")
+    output = Path(thumbnail_path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    for quality in (5, 8, 11, 14, 17):
+        process = await asyncio.create_subprocess_exec(
+            executable,
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-i", "pipe:0",
+            "-frames:v", "1",
+            "-vf", "scale=320:320:force_original_aspect_ratio=decrease",
+            "-q:v", str(quality),
+            "-f", "image2",
+            str(output),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            _stdout, stderr = await asyncio.wait_for(
+                process.communicate(input=image_data),
+                timeout=timeout,
+            )
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.communicate()
+            output.unlink(missing_ok=True)
+            raise RuntimeError("FFmpeg timed out while normalizing the website thumbnail.") from None
+        if process.returncode != 0 or not output.exists() or output.stat().st_size == 0:
+            detail = stderr.decode("utf-8", errors="replace").strip()
+            output.unlink(missing_ok=True)
+            raise RuntimeError(f"Website thumbnail could not be decoded: {detail[:300]}")
+        if output.stat().st_size <= 200 * 1024:
+            return output
+    output.unlink(missing_ok=True)
+    raise RuntimeError("Website thumbnail exceeds Telegram's 200 KiB limit after compression.")
+
+
 async def generate_video_thumbnail(
     video_path: str | Path,
     thumbnail_path: str | Path,
