@@ -80,7 +80,7 @@ class StreamingDownloader:
         headers = dict(quality.headers)
         headers.update({"Range": "bytes=0-0", "Accept-Encoding": "identity"})
         async with self.http.stream(quality.url, headers=headers) as response:
-            if response.status_code != 206:
+            if getattr(response, "status_code", 200) != 206:
                 return None
             match = _CONTENT_RANGE.fullmatch(response.headers.get("content-range", "").strip())
             if not match:
@@ -102,7 +102,7 @@ class StreamingDownloader:
         downloaded = 0
         async with self.http.stream(
             quality.url,
-            headers={**quality.headers, "Accept-Encoding": "identity"},
+            headers=quality.headers or None,
         ) as response:
             raw_length = response.headers.get("content-length")
             total = int(raw_length) if raw_length and raw_length.isdigit() else None
