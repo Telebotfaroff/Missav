@@ -181,7 +181,7 @@ class StreamingDownloader:
                             f"Range length mismatch: expected {expected}, received {received}"
                         )
                     return
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - retry individual range failures
                     last_error = exc
                     async with lock:
                         counts[index] = 0
