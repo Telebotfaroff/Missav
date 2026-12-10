@@ -79,7 +79,8 @@ async def prepare_streamable_mp4(
         executable,
         "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(target),
-        "-map", "0",
+        "-map", "0:v:0",
+        "-map", "0:a?",
         "-c", "copy",
         "-movflags", "+faststart",
         "-f", "mp4",
@@ -116,7 +117,7 @@ async def generate_video_thumbnail(
     output = Path(thumbnail_path)
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    async def extract(at: str) -> tuple[int, bytes]:
+    async def extract(at: str, quality: int) -> tuple[int, bytes]:
         process = await asyncio.create_subprocess_exec(
             executable,
             "-hide_banner", "-loglevel", "error", "-y",
@@ -124,7 +125,7 @@ async def generate_video_thumbnail(
             "-i", str(source),
             "-frames:v", "1",
             "-vf", "scale=320:320:force_original_aspect_ratio=decrease",
-            "-q:v", "5",
+            "-q:v", str(quality),
             "-f", "image2",
             str(output),
             stdout=asyncio.subprocess.PIPE,
@@ -138,15 +139,27 @@ async def generate_video_thumbnail(
             raise RuntimeError("FFmpeg timed out while generating the video thumbnail.") from None
         return process.returncode, stderr
 
-    code, stderr = await extract("1")
+    code, stderr = await extract("1", 6)
     if code != 0 or not output.exists() or output.stat().st_size == 0:
         output.unlink(missing_ok=True)
-        code, stderr = await extract("0")
+        code, stderr = await extract("0", 6)
     if code != 0 or not output.exists() or output.stat().st_size == 0:
         detail = stderr.decode("utf-8", errors="replace").strip()
         output.unlink(missing_ok=True)
         raise RuntimeError(f"FFmpeg could not generate a video thumbnail: {detail[:300]}")
+    # Retry with stronger JPEG compression if a detailed frame exceeds Telegram's cap.
+    for quality in (8, 10, 12, 15):
+        if output.stat().st_size <= 200 * 1024:
+            break
+        code, stderr = await extract("1", quality)
+        if code != 0 or not output.exists() or output.stat().st_size == 0:
+            output.unlink(missing_ok=True)
+            code, stderr = await extract("0", quality)
+        if code != 0 or not output.exists() or output.stat().st_size == 0:
+            detail = stderr.decode("utf-8", errors="replace").strip()
+            output.unlink(missing_ok=True)
+            raise RuntimeError(f"FFmpeg could not compress the video thumbnail: {detail[:300]}")
     if output.stat().st_size > 200 * 1024:
         output.unlink(missing_ok=True)
-        raise RuntimeError("Generated Telegram thumbnail exceeds the 200 KiB limit.")
+        raise RuntimeError("Generated Telegram thumbnail still exceeds the 200 KiB limit.")
     return output
