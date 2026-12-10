@@ -1,0 +1,41 @@
+name: Site HTML Structure Audit
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "sites.json"
+      - "scripts/site_audit.py"
+      - ".github/workflows/site-audit.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch and inspect public HTML
+        run: python scripts/site_audit.py
+
+      - name: Upload HTML and JSON report
+        uses: actions/upload-artifact@v4
+        with:
+          name: missav-site-audit
+          path: audit-output/
+          if-no-files-found: error
+          retention-days: 14
