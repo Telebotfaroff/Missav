@@ -15,7 +15,7 @@ from missav.sites.neporn.adapter import NepornAdapter
 
 async def main() -> None:
     query = os.getenv("NEPORN_TEST_QUERY", "audrey holiday").strip()
-    max_mb = int(os.getenv("NEPORN_TEST_MAX_MB", "1024"))
+    max_mb = int(os.getenv("NEPORN_TEST_MAX_MB", "4096"))
     max_bytes = max_mb * 1024 * 1024
 
     async with HttpClient(timeout=120) as http:
