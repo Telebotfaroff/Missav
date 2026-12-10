@@ -1,5 +1,7 @@
 # Neporn + 1PORN Telegram Bot
 
+[![Open in Google Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Telebotfaroff/Missav/blob/main/notebooks/Run_Media_Bot_Colab.ipynb)
+
 Python-only Telegram search, page scanner, downloader and uploader using WZGram.
 
 ## Supported websites
@@ -73,4 +75,4 @@ The existing live site diagnostics and bounded 1PORN speed benchmark are retaine
 
 ## Google Colab
 
-Open [`notebooks/Run_Media_Bot_Colab.ipynb`](notebooks/Run_Media_Bot_Colab.ipynb) in Google Colab and run the cells from top to bottom. It clones the latest `main`, installs the bot, privately prompts for Telegram credentials and the shared upload channel, then starts the bot process. Keep the Colab runtime connected while using the bot; Colab is not an always-on host. The notebook does not save credentials into the notebook file.
+Open the notebook directly in Colab using the [Open in Google Colab](https://colab.research.google.com/github/Telebotfaroff/Missav/blob/main/notebooks/Run_Media_Bot_Colab.ipynb) link above, or open [`notebooks/Run_Media_Bot_Colab.ipynb`](notebooks/Run_Media_Bot_Colab.ipynb) manually. Run the setup cells once to clone `main`, install dependencies and enter Telegram credentials privately. Start the bot with the **Start bot** cell. To fetch the newest code later, run **Update bot from GitHub**; it pulls the latest `main`, updates the installed package and restarts only the bot process. Your Colab runtime and credentials stay in place, and downloaded files in `/content/missav-downloads` are preserved. You do not need to restart the Colab runtime. Keep the runtime connected while the bot is running; Colab is not an always-on host. Credentials are not saved in the notebook.
