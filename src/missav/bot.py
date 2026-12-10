@@ -305,7 +305,12 @@ class MediaBot:
         )
 
     async def _download_and_upload(self, message, video: Video, quality, *, reply: bool = True) -> None:
-        chat_id = self.upload_chat_id or message.chat.id
+        if self.upload_chat_id is None:
+            await message.reply_text(
+                "⚙️ Upload destination is not configured. Set UPLOAD_CHAT_ID to the shared Telegram channel."
+            )
+            return
+        chat_id = self.upload_chat_id
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", video.title).strip("._")[:90] or "video"
         suffix = ".mp4"
         target = self.download_dir / f"{safe_name}_{uuid.uuid4().hex[:6]}{suffix}"
