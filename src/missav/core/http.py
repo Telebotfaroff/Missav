@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Self
+from contextlib import asynccontextmanager
+from typing import AsyncIterator, Self
 
 import httpx
 
@@ -35,6 +36,18 @@ class HttpClient:
             return response
         except httpx.HTTPError as exc:
             raise SiteRequestError(f"GET request failed for {url}: {exc}") from exc
+
+    @asynccontextmanager
+    async def stream(
+        self, url: str, **kwargs: object
+    ) -> AsyncIterator[httpx.Response]:
+        """Open a streaming GET response without buffering its body in memory."""
+        try:
+            async with self._client.stream("GET", url, **kwargs) as response:
+                response.raise_for_status()
+                yield response
+        except httpx.HTTPError as exc:
+            raise SiteRequestError(f"Streaming GET failed for {url}: {exc}") from exc
 
     async def aclose(self) -> None:
         await self._client.aclose()
