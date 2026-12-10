@@ -176,11 +176,55 @@ class OnePornAdapter(SiteAdapter):
         return tuple(results)
 
     def _next_url(self, html: str, page_url: str) -> str | None:
+        """Find pagination links across common themes, including numbered-only pagers."""
         soup = BeautifulSoup(html, "html.parser")
-        node = soup.select_one('a[rel~="next"], .pagination a.next, a.next')
-        if not isinstance(node, Tag) or not node.get("href"):
-            return None
-        return _checked_url(str(node["href"]), page_url)
+        selectors = (
+            'a[rel~="next"]',
+            'a[aria-label*="next" i]',
+            'a[title*="next" i]',
+            '.pagination a.next',
+            '.pagination .next a',
+            '.pagination-next a',
+            'a.next',
+            'li.next a',
+            'a[class*="next" i]',
+        )
+        for selector in selectors:
+            node = soup.select_one(selector)
+            if isinstance(node, Tag) and node.get("href"):
+                try:
+                    candidate = _checked_url(str(node["href"]), page_url)
+                    if candidate != page_url:
+                        return candidate
+                except ValueError:
+                    continue
+
+        # Some templates use plain numbered links without a rel=next attribute.
+        current_match = re.search(r"(?:[?&]page=|/page/)(\\d+)", page_url, re.I)
+        current_page = int(current_match.group(1)) if current_match else 1
+        candidates: list[tuple[int, str]] = []
+        for node in soup.select('.pagination a[href], nav[aria-label*="pagination" i] a[href], .pager a[href]'):
+            if not isinstance(node, Tag):
+                continue
+            href = str(node.get("href") or "")
+            number_match = re.search(r"(?:[?&]page=|/page/)(\\d+)", href, re.I)
+            if not number_match:
+                label = _clean_text(node)
+                number_match = re.fullmatch(r"\\d+", label)
+                if number_match and href:
+                    number = int(label)
+                else:
+                    continue
+            else:
+                number = int(number_match.group(1))
+            if number > current_page:
+                try:
+                    candidates.append((number, _checked_url(href, page_url)))
+                except ValueError:
+                    pass
+        if candidates:
+            return min(candidates, key=lambda item: item[0])[1]
+        return None
 
     async def search(self, query: str, page: int = 1) -> SearchPage:
         if not query.strip():
