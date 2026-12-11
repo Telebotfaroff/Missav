@@ -87,16 +87,16 @@ async def _probe_video_with_ffmpeg(
         await process.communicate()
         raise RuntimeError("FFmpeg timed out while reading video metadata.") from None
     detail = stderr.decode("utf-8", errors="replace")
-    duration_match = re.search(r"Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)", detail)
+    duration_match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", detail)
     video_match = re.search(
-        r"Video:\\s*([^,\\s]+).*?,\\s*(\\d{2,5})x(\\d{2,5})(?:[,\\s]|$)",
+        r"Video:\s*([^,\s]+).*?(\d{2,5})x(\d{2,5})(?=[,\s\[]),
         detail,
     )
     if not duration_match or not video_match:
         raise RuntimeError(f"FFmpeg could not extract video metadata: {detail[-500:]}")
     hours, minutes, seconds = duration_match.groups()
     duration = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
-    bitrate_match = re.search(r"bitrate:\\s*(\\d+)\\s*kb/s", detail)
+    bitrate_match = re.search(r"bitrate:\s*(\d+)\s*kb/s", detail)
     return {
         "duration_seconds": round(duration),
         "width": int(video_match.group(2)),
