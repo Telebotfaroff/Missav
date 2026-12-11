@@ -1477,8 +1477,6 @@ class MediaBot:
         ) if reply else message
         last_edit = 0.0
         status_edit_lock = asyncio.Lock()
-        last_upload_bytes = 0
-        last_upload_time = time.monotonic()
 
         def progress_bar(percent: float, width: int = 12) -> str:
             filled = max(0, min(width, int(percent / 100 * width)))
@@ -1648,13 +1646,9 @@ class MediaBot:
             failures: list[str] = []
 
             async def upload_telegram() -> None:
-                nonlocal last_upload_bytes, last_upload_time
                 await update_upload_status("Telegram", "⏳ Preparing Telegram upload…", force=True)
 
                 async def upload_progress(current, total, _progress_message):
-                    nonlocal last_upload_bytes, last_upload_time
-                    last_upload_bytes = current
-                    last_upload_time = time.monotonic()
                     pct = current * 100 / total if total else 0.0
                     await update_upload_status(
                         "Telegram",
