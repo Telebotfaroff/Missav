@@ -36,10 +36,13 @@ def test_watchporn_cards_parse_video_links_and_posters():
     assert cards[0].thumbnail == "https://images.example/poster.jpg"
 
 
-def test_watchporn_rejects_foreign_video_hosts():
+def test_watchporn_ignores_foreign_video_hosts():
     adapter = WatchPornAdapter(FakeHttp([]))
-    with pytest.raises(ValueError, match="WatchPorn URL"):
-        adapter._cards('<a href="https://watchporn.to.evil.test/video/1/x/">bad</a>', "https://watchporn.to/")
+    cards = adapter._cards(
+        '<a href="https://watchporn.to.evil.test/video/1/x/">bad</a>',
+        "https://watchporn.to/",
+    )
+    assert cards == ()
 
 
 @pytest.mark.asyncio
