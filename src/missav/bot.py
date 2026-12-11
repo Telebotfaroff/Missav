@@ -181,7 +181,7 @@ class MediaBot:
         else:
             await message.reply_text(text, disable_web_page_preview=True)
     def _register_handlers(self) -> None:
-        @self.app.on_message(filters.private & filters.command(["start", "help", "commands"]))
+        @self.app.on_message(filters.private & filters.command(["start", "help"]))
         async def start_handler(_client, message):
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
