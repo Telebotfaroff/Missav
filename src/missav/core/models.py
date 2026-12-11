@@ -21,10 +21,12 @@ class Video:
     url: str
     thumbnail: str | None = None
     duration_seconds: int | None = None
-    models: tuple[str, ...] = ()
+    people: tuple[str, ...] = ()
     categories: tuple[str, ...] = ()
     qualities: tuple[VideoQuality, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Set only when a source supplies an identity shared across independent sites.
+    content_identity: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
