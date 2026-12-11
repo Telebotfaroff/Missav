@@ -476,7 +476,7 @@ class MediaBot:
                 ]
                 await query.message.reply_text(
                     f"🎬 **{detail.title}**\n🌐 {detail.site}\n"
-                    f"🎭 {', '.join(detail.people) if detail.models else 'No people metadata'}\n"
+                    f"👥 {', '.join(detail.people) if detail.people else 'No people metadata'}\n"
                     "Choose quality:",
                     reply_markup=InlineKeyboardMarkup(buttons),
                 )
