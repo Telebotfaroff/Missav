@@ -20,7 +20,7 @@ class NepornVideo:
             title=data["title"],
             url=data["url"],
             thumbnail=data["thumbnail"],
-            models=data["models"],
+            people=data["people"],
             categories=data["categories"],
             qualities=data["qualities"],
             metadata=data["metadata"] | {"duration": data["duration"]},
