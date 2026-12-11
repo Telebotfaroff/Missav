@@ -1449,13 +1449,22 @@ class MediaBot:
     async def _download_and_upload(self, message, video: Video, quality, *, reply: bool = True) -> None:
         destination = self.upload_destination
         if not self._has_delivery_destination():
-            await message.reply_text("⚙️ The selected upload destination is not configured. Open /upload to finish setup.")
+            error = "The selected upload destination is not configured. Open /upload to finish setup."
+            if not reply:
+                raise RuntimeError(error)
+            await message.reply_text(f"⚙️ {error}")
             return
         if destination in {"telegram", "both"} and self.upload_chat_id is None:
-            await message.reply_text("⚙️ Set the Telegram video channel in /upload.")
+            error = "Set the Telegram video channel in /upload."
+            if not reply:
+                raise RuntimeError(error)
+            await message.reply_text(f"⚙️ {error}")
             return
         if destination in {"filenext", "both"} and not self.filenext_uploader.configured():
-            await message.reply_text("⚙️ Add the FileNext API key in /upload or set FILENEXT_API_KEY in the environment.")
+            error = "Add the FileNext API key in /upload or set FILENEXT_API_KEY in the environment."
+            if not reply:
+                raise RuntimeError(error)
+            await message.reply_text(f"⚙️ {error}")
             return
         telegram_chat_id = self.upload_chat_id
         file_next_chat_id = self.filenext_chat_id or getattr(getattr(message, "chat", None), "id", None)
