@@ -1676,11 +1676,15 @@ class MediaBot:
                     raise RuntimeError("No chat is available for the FileNext share link. Set a FileNext link channel in /upload.")
                 await update_upload_status("FileNext", "⏳ Preparing resumable upload…", force=True)
 
+                filenext_started_at = time.monotonic()
+
                 async def file_next_progress(current: int, total: int) -> None:
                     pct = current * 100 / total if total else 0.0
+                    elapsed = max(0.001, time.monotonic() - filenext_started_at)
+                    speed_mib = current / elapsed / (1024 * 1024)
                     await update_upload_status(
                         "FileNext",
-                        f"⬆️ {pct:.1f}% {progress_bar(pct)} · {current / (1024 * 1024):.1f}/{total / (1024 * 1024):.1f} MiB",
+                        f"⬆️ {pct:.1f}% {progress_bar(pct)} · {current / (1024 * 1024):.1f}/{total / (1024 * 1024):.1f} MiB · {speed_mib:.2f} MiB/s",
                     )
 
                 result = await self.filenext_uploader.upload(
