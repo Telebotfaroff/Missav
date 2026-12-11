@@ -13,7 +13,7 @@ from missav.core.models import SearchPage, Video, VideoQuality
 from missav.sites.base import SiteAdapter
 
 _ALLOWED_HOSTS = {"1porn.tv", "www.1porn.tv"}
-_VIDEO_PATH = re.compile(r"/videos/([^/?#]+)", re.IGNORECASE)
+_VIDEO_PATH = re.compile(r"/videos/([^/?#]+)", re.IGNORECASEGNORECASE)
 
 
 def _checked_url(value: str, base: str) -> str:
@@ -55,7 +55,7 @@ def _quality_label(raw: str, context: str = "") -> str:
         r"(?:^|[^0-9])(3840\s*[x×]\s*2160|2560\s*[x×]\s*1440|1920\s*[x×]\s*1080|1280\s*[x×]\s*720|854\s*[x×]\s*480|640\s*[x×]\s*360)(?:[^0-9]|$)",
     )
     for pattern in patterns:
-        match = re.search(pattern, combined, re.I)
+        match = re.search(pattern, combined, re.IGNORECASE)
         if match:
             value = re.sub(r"\s+", "", match.group(1)).lower()
             if "x" in value or "×" in value:
@@ -71,7 +71,7 @@ def _player_qualities(soup: BeautifulSoup, page_url: str) -> list[VideoQuality]:
 
     def add(raw_url: str, label: str = "", context: str = "") -> None:
         raw_url = raw_url.replace("\\/", "/").replace("&amp;", "&").strip().strip("\"' ")
-        if not raw_url or not re.search(r"\.mp4(?:[?#]|$)", raw_url, re.I):
+        if not raw_url or not re.search(r"\.mp4(?:[?#]|$)", raw_url, re.IGNORECASE):
             return
         try:
             media_url = _media_url(raw_url, page_url)
@@ -105,7 +105,7 @@ def _player_qualities(soup: BeautifulSoup, page_url: str) -> list[VideoQuality]:
         if not raw:
             continue
         normalized = raw.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
-        for match in re.finditer(r"""https?://[^\s"'<>\\]+?\.mp4(?:\?[^\s"'<>\\]*)?""", normalized, re.I):
+        for match in re.finditer(r"""https?://[^\s"'<>\\]+?\.mp4(?:\?[^\s"'<>\\]*)?""", normalized, re.IGNORECASE):
             right = min(len(normalized), match.end() + 180)
             # Start at this source URL so a previous source's quality label
             # cannot leak into the current MP4 variant.
@@ -113,7 +113,7 @@ def _player_qualities(soup: BeautifulSoup, page_url: str) -> list[VideoQuality]:
             label_match = re.search(
                 r"""(?:label|quality|res|resolution)\s*[:=]\s*['"]?((?:2160|1440|1080|960|720|540|480|360|240)p?)""",
                 context,
-                re.I,
+                re.IGNORECASE,
             )
             add(match.group(0), label_match.group(1) if label_match else "", context)
     # Multiple unlabeled player sources should not appear as several identical
@@ -220,7 +220,7 @@ class OnePornAdapter(SiteAdapter):
 
         # Numbered pagers are common on channel/studio archives and may omit rel=next.
         page_pattern = r"(?:[?&](?:page|paged|p|pageno)=|/page/)(\d+)"
-        current_match = re.search(page_pattern, page_url, re.I)
+        current_match = re.search(page_pattern, page_url, re.IGNORECASE)
         current_page = int(current_match.group(1)) if current_match else 1
         candidates: list[tuple[int, str]] = []
         pager_selectors = (
@@ -241,7 +241,7 @@ class OnePornAdapter(SiteAdapter):
             if not href or href in seen_hrefs:
                 continue
             seen_hrefs.add(href)
-            number_match = re.search(page_pattern, href, re.I)
+            number_match = re.search(page_pattern, href, re.IGNORECASE)
             if number_match:
                 number = int(number_match.group(1))
             else:
