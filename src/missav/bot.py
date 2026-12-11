@@ -1475,23 +1475,21 @@ class MediaBot:
             filled = max(0, min(width, int(percent / 100 * width)))
             return "▰" * filled + "▱" * (width - filled)
 
-        async def edit_status(text: str, *, force: bool = False) -> None:
+        async def edit_status(text, *, force: bool = False) -> None:
             nonlocal last_edit
-            # Progress callbacks can arrive concurrently. Serialize the check and
-            # edit together so they cannot all pass the throttle with a stale time.
+            # Render callable status text inside the lock so stale concurrent
+            # callbacks cannot overwrite a newer combined upload state.
             async with status_edit_lock:
                 elapsed = time.monotonic() - last_edit
                 if elapsed < 4.0:
                     if not force:
                         return
                     await asyncio.sleep(4.0 - elapsed)
-
+                rendered = text() if callable(text) else text
                 try:
-                    await status.edit_text(text, disable_web_page_preview=True)
+                    await status.edit_text(rendered, disable_web_page_preview=True)
                     last_edit = time.monotonic()
-                except Exception as exc:  # noqa: BLE001 - Telegram progress edits are best-effort
-                    # Pyrogram/WZGram normally auto-waits for short FloodWaits.
-                    # If one reaches this layer, honor it and retry this update once.
+                except Exception as exc:  # noqa: BLE001
                     if type(exc).__name__ == "FloodWait":
                         wait_seconds = (
                             getattr(exc, "value", None)
@@ -1506,16 +1504,38 @@ class MediaBot:
                             )
                             await asyncio.sleep(wait_seconds + 0.25)
                             try:
-                                await status.edit_text(text, disable_web_page_preview=True)
+                                rendered = text() if callable(text) else rendered
+                                await status.edit_text(rendered, disable_web_page_preview=True)
                                 last_edit = time.monotonic()
                                 return
                             except Exception as retry_exc:  # noqa: BLE001
-                                log.debug(
-                                    "Progress edit retry skipped: %s",
-                                    retry_exc,
-                                )
+                                log.debug("Progress edit retry skipped: %s", retry_exc)
                                 return
                     log.debug("Status edit skipped (rate limit or unchanged message): %s", exc)
+
+        upload_states = {
+            "Telegram": "⏳ Waiting",
+            "FileNext": "⏳ Waiting",
+        }
+
+        def render_upload_status() -> str:
+            lines = [
+                "📤 UPLOAD PROGRESS",
+                "━━━━━━━━━━━━━━━━━━",
+                f"🎬 {video.title}",
+                f"📐 {resolution} · {duration_text}",
+                f"📦 {size_text}",
+                "",
+            ]
+            if destination in {"telegram", "both"}:
+                lines.append(f"📱 Telegram: {upload_states['Telegram']}")
+            if destination in {"filenext", "both"}:
+                lines.append(f"☁️ FileNext: {upload_states['FileNext']}")
+            return "\n".join(lines)
+
+        async def update_upload_status(service: str, state: str, *, force: bool = False) -> None:
+            upload_states[service] = state
+            await edit_status(render_upload_status, force=force)
 
         try:
             await edit_status(
@@ -1620,11 +1640,7 @@ class MediaBot:
 
             async def upload_telegram() -> None:
                 nonlocal last_upload_bytes, last_upload_time
-                await edit_status(
-                    f"⬆️ UPLOADING TO TELEGRAM\n━━━━━━━━━━━━━━━━━━\n🎬 {video.title}\n"
-                    f"📐 {resolution} · {duration_text}\n📦 {size_text}\n⏳ Waiting for Telegram slot…",
-                    force=True,
-                )
+                await update_upload_status("Telegram", "⏳ Preparing Telegram upload…", force=True)
 
                 async def upload_progress(current, total, _progress_message):
                     nonlocal last_upload_bytes, last_upload_time
@@ -1637,10 +1653,9 @@ class MediaBot:
                     remaining = max(0, total - current)
                     eta = remaining / speed if speed > 0 else None
                     eta_text = f"{int(eta // 60):02d}:{int(eta % 60):02d}" if eta is not None else "—"
-                    await edit_status(
-                        f"⬆️ TELEGRAM UPLOAD · {pct:.1f}%\n{progress_bar(pct)}\n"
-                        f"🎬 {video.title}\n📦 {current / (1024 * 1024):.1f} / {total / (1024 * 1024):.1f} MiB\n"
-                        f"⚡ {speed / (1024 * 1024):.2f} MiB/s · ETA {eta_text}"
+                    await update_upload_status(
+                        "Telegram",
+                        f"⬆️ {pct:.1f}% {progress_bar(pct)} · {current / (1024 * 1024):.1f}/{total / (1024 * 1024):.1f} MiB · {speed / (1024 * 1024):.2f} MiB/s · ETA {eta_text}",
                     )
 
                 await self.app.send_video(
@@ -1657,21 +1672,18 @@ class MediaBot:
                     progress_args=(status,),
                 )
                 outcomes.append("Telegram")
+                await update_upload_status("Telegram", "✅ Upload complete")
 
             async def upload_filenext() -> None:
                 if file_next_chat_id is None:
                     raise RuntimeError("No chat is available for the FileNext share link. Set a FileNext link channel in /upload.")
-                await edit_status(
-                    f"☁️ UPLOADING TO FILENEXT\n━━━━━━━━━━━━━━━━━━\n🎬 {video.title}\n"
-                    f"📦 {size_text}\n⏳ Preparing resumable upload…",
-                    force=True,
-                )
+                await update_upload_status("FileNext", "⏳ Preparing resumable upload…", force=True)
 
                 async def file_next_progress(current: int, total: int) -> None:
                     pct = current * 100 / total if total else 0.0
-                    await edit_status(
-                        f"☁️ FILENEXT UPLOAD · {pct:.1f}%\n{progress_bar(pct)}\n"
-                        f"🎬 {video.title}\n📦 {current / (1024 * 1024):.1f} / {total / (1024 * 1024):.1f} MiB"
+                    await update_upload_status(
+                        "FileNext",
+                        f"⬆️ {pct:.1f}% {progress_bar(pct)} · {current / (1024 * 1024):.1f}/{total / (1024 * 1024):.1f} MiB",
                     )
 
                 result = await self.filenext_uploader.upload(
@@ -1681,6 +1693,7 @@ class MediaBot:
                 )
                 share_url = result["share_url"]
                 outcomes.append("FileNext")
+                await update_upload_status("FileNext", "📨 Upload complete · posting link…", force=True)
                 # Plain text avoids WZGram parse-mode incompatibilities; Telegram auto-detects the URL.
                 link_caption = f"☁️ {video.title}\n\n🔗 {share_url}"
                 try:
@@ -1705,7 +1718,10 @@ class MediaBot:
                         )
                 except Exception as exc:
                     failures.append(f"FileNext link post failed: {type(exc).__name__}: {exc}")
+                    await update_upload_status("FileNext", "⚠️ Uploaded · link post failed", force=True)
                     log.exception("FileNext upload succeeded but its Telegram share card could not be posted")
+                else:
+                    await update_upload_status("FileNext", "✅ Upload and link post complete", force=True)
 
             tasks = []
             if destination in {"telegram", "both"}:
