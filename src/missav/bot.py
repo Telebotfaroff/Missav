@@ -1572,22 +1572,26 @@ class MediaBot:
                     on_progress=file_next_progress,
                 )
                 share_url = result["share_url"]
+                outcomes.append("FileNext")
                 link_caption = f"☁️ <b>{html.escape(video.title)}</b>\n\n🔗 {html.escape(share_url, quote=True)}"
                 try:
-                    await self.app.send_photo(
-                        chat_id=file_next_chat_id,
-                        photo=thumb_arg,
-                        caption=link_caption,
-                        parse_mode="html",
-                    )
-                except Exception:  # noqa: BLE001 - fall back to a text link if photo posting fails
-                    await self.app.send_message(
-                        chat_id=file_next_chat_id,
-                        text=link_caption,
-                        parse_mode="html",
-                        disable_web_page_preview=False,
-                    )
-                outcomes.append("FileNext")
+                    try:
+                        await self.app.send_photo(
+                            chat_id=file_next_chat_id,
+                            photo=thumb_arg,
+                            caption=link_caption,
+                            parse_mode="html",
+                        )
+                    except Exception:  # noqa: BLE001 - fall back to a text link if photo posting fails
+                        await self.app.send_message(
+                            chat_id=file_next_chat_id,
+                            text=link_caption,
+                            parse_mode="html",
+                            disable_web_page_preview=False,
+                        )
+                except Exception as exc:  # noqa: BLE001 - the remote FileNext upload already succeeded
+                    failures.append(f"FileNext link post failed: {type(exc).__name__}: {exc}")
+                    log.exception("FileNext upload succeeded but its Telegram share card could not be posted")
 
             tasks = []
             if destination in {"telegram", "both"}:
