@@ -1,1 +1,0 @@
-"""WatchPorn website adapter."""
