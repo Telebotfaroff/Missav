@@ -1527,17 +1527,26 @@ class MediaBot:
 
         def render_upload_status() -> str:
             lines = [
-                "📤 UPLOAD PROGRESS",
-                "━━━━━━━━━━━━━━━━━━",
+                "📤 **UPLOAD CENTER**",
+                "━━━━━━━━━━━━━━━━━━━━",
                 f"🎬 {video.title}",
-                f"📐 {resolution} · {duration_text}",
-                f"📦 {size_text}",
-                "",
+                f"🎞 {resolution}   ·   ⏱ {duration_text}",
+                f"💾 {size_text}",
+                "━━━━━━━━━━━━━━━━━━━━",
             ]
             if destination in {"telegram", "both"}:
-                lines.append(f"📱 Telegram: {upload_states['Telegram']}")
+                lines.extend([
+                    "📱 **TELEGRAM**",
+                    upload_states["Telegram"],
+                ])
             if destination in {"filenext", "both"}:
-                lines.append(f"☁️ FileNext: {upload_states['FileNext']}")
+                if destination == "both":
+                    lines.append("")
+                lines.extend([
+                    "☁️ **FILENEXT**",
+                    upload_states["FileNext"],
+                ])
+            lines.append("━━━━━━━━━━━━━━━━━━━━")
             return "\n".join(lines)
 
         async def update_upload_status(service: str, state: str, *, force: bool = False) -> None:
