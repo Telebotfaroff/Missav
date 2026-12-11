@@ -328,7 +328,7 @@ class OnePornAdapter(SiteAdapter):
         qualities = _player_qualities(soup, final_url)
 
         match = _VIDEO_PATH.search(urlparse(final_url).path)
-        models = tuple(dict.fromkeys(
+        people = tuple(dict.fromkeys(
             _clean_text(node) for node in soup.select('a[href*="/models/"]')
             if _clean_text(node)
         ))
@@ -338,7 +338,7 @@ class OnePornAdapter(SiteAdapter):
             title=title,
             url=final_url,
             thumbnail=thumbnail,
-            models=models,
+            people=people,
             qualities=tuple(qualities),
         )
 
