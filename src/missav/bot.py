@@ -1069,11 +1069,9 @@ class MediaBot:
             height = int(media["height"])
             size_bytes = int(media["size_bytes"])
             codec = str(media.get("video_codec") or "unknown")
-            bitrate = int(media.get("bit_rate") or 0)
             resolution = f"{width}×{height}"
             duration_text = f"{duration // 3600:02d}:{(duration % 3600) // 60:02d}:{duration % 60:02d}" if duration >= 3600 else f"{duration // 60:02d}:{duration % 60:02d}"
             size_text = f"{size_bytes / (1024 * 1024):.2f} MiB"
-            bitrate_text = f"{bitrate / 1_000_000:.2f} Mbps" if bitrate else "unknown"
 
             thumb_arg = str(thumbnail_path)
 
