@@ -426,7 +426,7 @@ class MediaBot:
                 "🔑 **Set FileNext API key**\n\n"
                 "Send your API key in your next private message. The bot will save it in its "
                 "private settings backup, hide it from status messages, and attempt to delete "
-                "the message containing the key. Use /cancel to abort.",
+                "the message containing the key. Tap Cancel setup to abort.",
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton("✖️ Cancel setup", callback_data="upload_setup_cancel")
                 ]]),
