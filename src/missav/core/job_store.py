@@ -47,6 +47,7 @@ class WatchSource:
     created_at: str
     last_scanned_at: str | None
     cursor_url: str | None = None
+    baseline_complete: bool = False
 
 
 class JobStore:
@@ -99,7 +100,8 @@ class JobStore:
                     owner_id INTEGER NOT NULL,
                     created_at TEXT NOT NULL,
                     last_scanned_at TEXT,
-                    cursor_url TEXT
+                    cursor_url TEXT,
+                    baseline_complete INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_watch_sources_owner
                     ON watch_sources(owner_id, id);
@@ -114,6 +116,20 @@ class JobStore:
             }
             if "cursor_url" not in columns:
                 connection.execute("ALTER TABLE watch_sources ADD COLUMN cursor_url TEXT")
+            if "baseline_complete" not in columns:
+                connection.execute(
+                    "ALTER TABLE watch_sources ADD COLUMN baseline_complete INTEGER NOT NULL DEFAULT 0"
+                )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS watch_seen_videos (
+                    watch_id INTEGER NOT NULL REFERENCES watch_sources(id) ON DELETE CASCADE,
+                    video_key TEXT NOT NULL,
+                    seen_at TEXT NOT NULL,
+                    PRIMARY KEY(watch_id, video_key)
+                )
+                """
+            )
 
     @staticmethod
     def _to_job(row: sqlite3.Row | None) -> Job | None:
@@ -304,7 +320,7 @@ class JobStore:
         return WatchSource(
             id=row["id"], site=row["site"], url=row["url"],
             owner_id=row["owner_id"], created_at=row["created_at"],
-            last_scanned_at=row["last_scanned_at"], cursor_url=row["cursor_url"],
+            last_scanned_at=row["last_scanned_at"], cursor_url=row["cursor_url"], baseline_complete=bool(row["baseline_complete"]),
         ), cursor.rowcount == 1
 
     def list_watches(self, *, owner_id: int | None = None, limit: int = 100) -> list[WatchSource]:
@@ -377,4 +393,30 @@ class JobStore:
             )
             for row in rows
         ]
+
+    def mark_watch_video_seen(self, watch_id: int, video_key: str) -> bool:
+        with closing(self._connect()) as connection:
+            cursor = connection.execute(
+                "INSERT OR IGNORE INTO watch_seen_videos(watch_id,video_key,seen_at) VALUES(?,?,?)",
+                (watch_id, video_key, _now()),
+            )
+        return cursor.rowcount == 1
+
+    def mark_watch_videos_seen(self, watch_id: int, video_keys: list[str]) -> int:
+        if not video_keys:
+            return 0
+        now = _now()
+        with closing(self._connect()) as connection:
+            before = connection.total_changes
+            connection.executemany(
+                "INSERT OR IGNORE INTO watch_seen_videos(watch_id,video_key,seen_at) VALUES(?,?,?)",
+                [(watch_id, key, now) for key in set(video_keys)],
+            )
+            return connection.total_changes - before
+
+    def complete_watch_baseline(self, watch_id: int) -> None:
+        with closing(self._connect()) as connection:
+            connection.execute(
+                "UPDATE watch_sources SET baseline_complete=1 WHERE id=?", (watch_id,)
+            )
 
