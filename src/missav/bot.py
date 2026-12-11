@@ -16,6 +16,7 @@ from wzgram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from missav.core.http import HttpClient
 from missav.core.job_store import Job, JobStore
+from missav.core.telegram_backup import TelegramBackupManager
 from missav.core.models import SearchPage, Video, VideoQuality
 from missav.core.registry import SiteRegistry
 from missav.sites.neporn.adapter import NepornAdapter
@@ -34,6 +35,7 @@ class MediaBot:
         api_hash: str,
         owner_ids: tuple[int, ...] = (),
         upload_chat_id: int | str | None = None,
+        backup_chat_id: int | str | None = None,
         download_dir: str = "downloads",
     ) -> None:
         self.http = HttpClient(timeout=35, max_connections=48)
@@ -55,8 +57,22 @@ class MediaBot:
         self._scanner_wakeup = asyncio.Event()
         self._queue_worker_task: asyncio.Task | None = None
         self._scanner_task: asyncio.Task | None = None
+        self._backup_task: asyncio.Task | None = None
         self._settings_path = self.download_dir / "bot-settings.json"
         self._user_settings = self._load_user_settings()
+        self.backup_manager = (
+            TelegramBackupManager(
+                app=None,
+                channel_id=backup_chat_id,
+                database_path=self.job_store.database_path,
+                settings_path=self._settings_path,
+                backup_dir=self.download_dir / "telegram-backups",
+                interval_seconds=600,
+                retention=10,
+            )
+            if backup_chat_id is not None
+            else None
+        )
         self.app = Client(
             "missav-bot",
             api_id=api_id,
@@ -64,6 +80,8 @@ class MediaBot:
             bot_token=bot_token,
             workers=16,
         )
+        if self.backup_manager is not None:
+            self.backup_manager.app = self.app
         self._register_handlers()
 
     def _allowed(self, user_id: int) -> bool:
@@ -1278,8 +1296,15 @@ class MediaBot:
         return added, duplicates, errors, cursor, False
 
     async def run(self) -> None:
+        started = False
         try:
             await self.app.start()
+            started = True
+            if self.backup_manager is not None:
+                # Restore before recovering jobs or starting any worker/scanner.
+                await self.backup_manager.restore_latest()
+                self._user_settings = self._load_user_settings()
+
             recovered = await asyncio.to_thread(self.job_store.recover_running)
             if recovered:
                 log.info("Recovered %s interrupted queue job(s)", recovered)
@@ -1291,6 +1316,12 @@ class MediaBot:
                 self._auto_scanner_loop(),
                 name="missav-auto-scanner",
             )
+            if self.backup_manager is not None:
+                await self.backup_manager.backup_now()
+                self._backup_task = asyncio.create_task(
+                    self.backup_manager.run(),
+                    name="missav-telegram-backup",
+                )
             log.info("Missav bot started; sites=%s", ", ".join(self.registry.list_sites()))
             await asyncio.Event().wait()
         finally:
@@ -1306,5 +1337,15 @@ class MediaBot:
                     await self._queue_worker_task
                 except asyncio.CancelledError:
                     pass
-            await self.app.stop()
+            if self._backup_task:
+                self.backup_manager.stop()
+                self._backup_task.cancel()
+                try:
+                    await self._backup_task
+                except asyncio.CancelledError:
+                    pass
+            if started and self.backup_manager is not None:
+                await self.backup_manager.backup_now()
+            if started:
+                await self.app.stop()
             await self.http.aclose()
