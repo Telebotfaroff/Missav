@@ -1350,12 +1350,18 @@ class MediaBot:
                 self._active_job_id = None
 
     async def _download_and_upload(self, message, video: Video, quality, *, reply: bool = True) -> None:
-        if self.upload_chat_id is None:
-            await message.reply_text(
-                "⚙️ Upload destination is not configured. Set UPLOAD_CHAT_ID to the shared Telegram channel."
-            )
+        destination = self.upload_destination
+        if not self._has_delivery_destination():
+            await message.reply_text("⚙️ The selected upload destination is not configured. Open /upload to finish setup.")
             return
-        chat_id = self.upload_chat_id
+        if destination in {"telegram", "both"} and self.upload_chat_id is None:
+            await message.reply_text("⚙️ Set the Telegram video channel in /upload.")
+            return
+        if destination in {"filenext", "both"} and not self.filenext_uploader.configured():
+            await message.reply_text("⚙️ Set FILENEXT_API_KEY in Colab credentials, then restart the bot.")
+            return
+        telegram_chat_id = self.upload_chat_id
+        file_next_chat_id = self.filenext_chat_id or getattr(getattr(message, "chat", None), "id", None)
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", video.title).strip("._")[:90] or "video"
         target = self.download_dir / f"{safe_name}_{uuid.uuid4().hex[:6]}.mp4"
         thumbnail_path = target.with_suffix(".thumb.jpg")
@@ -1499,64 +1505,107 @@ class MediaBot:
 
             thumb_arg = str(thumbnail_path)
 
-            await edit_status(
-                f"⬆️ UPLOADING TO TELEGRAM\n"
-                f"━━━━━━━━━━━━━━━━━━\n"
-                f"🎬 {video.title}\n"
-                f"📐 {resolution} · {duration_text}\n"
-                f"📦 {size_text} · {codec}\n"
-                f"🎞 Quality: {quality.label}\n"
-                f"⏳ Waiting for Telegram upload slot…",
-                force=True,
-            )
+            outcomes: list[str] = []
+            failures: list[str] = []
 
-            # Keep the Telegram caption clean: title only.
-            caption = video.title
-
-            async def upload_progress(current, total, _progress_message):
+            async def upload_telegram() -> None:
                 nonlocal last_upload_bytes, last_upload_time
-                now = time.monotonic()
-                elapsed = max(now - last_upload_time, 0.001)
-                speed = max(0, current - last_upload_bytes) / elapsed
-                last_upload_bytes = current
-                last_upload_time = now
-                pct = current * 100 / total if total else 0.0
-                remaining = max(0, total - current)
-                eta = remaining / speed if speed > 0 else None
-                eta_text = f"{int(eta // 60):02d}:{int(eta % 60):02d}" if eta is not None else "—"
                 await edit_status(
-                    f"⬆️ UPLOADING TO TELEGRAM · {pct:.1f}%\n"
-                    f"{progress_bar(pct)}\n"
-                    f"━━━━━━━━━━━━━━━━━━\n"
-                    f"🎬 {video.title}\n"
-                    f"📐 {resolution} · {duration_text}\n"
-                    f"📦 {current / (1024 * 1024):.1f} / {total / (1024 * 1024):.1f} MiB\n"
-                    f"⚡ {speed / (1024 * 1024):.2f} MiB/s\n"
-                    f"⏱ ETA: {eta_text}\n"
-                    f"🛡 Telegram upload rate is managed by WZGram."
+                    f"⬆️ UPLOADING TO TELEGRAM\n━━━━━━━━━━━━━━━━━━\n🎬 {video.title}\n"
+                    f"📐 {resolution} · {duration_text}\n📦 {size_text}\n⏳ Waiting for Telegram slot…",
+                    force=True,
                 )
 
-            await self.app.send_video(
-                chat_id=chat_id,
-                video=str(target),
-                caption=caption,
-                duration=duration,
-                width=width,
-                height=height,
-                thumb=thumb_arg,
-                file_name=f"{safe_name}.mp4",
-                supports_streaming=True,
-                progress=upload_progress,
-                progress_args=(status,),
-            )
+                async def upload_progress(current, total, _progress_message):
+                    nonlocal last_upload_bytes, last_upload_time
+                    now = time.monotonic()
+                    elapsed = max(now - last_upload_time, 0.001)
+                    speed = max(0, current - last_upload_bytes) / elapsed
+                    last_upload_bytes = current
+                    last_upload_time = now
+                    pct = current * 100 / total if total else 0.0
+                    remaining = max(0, total - current)
+                    eta = remaining / speed if speed > 0 else None
+                    eta_text = f"{int(eta // 60):02d}:{int(eta % 60):02d}" if eta is not None else "—"
+                    await edit_status(
+                        f"⬆️ TELEGRAM UPLOAD · {pct:.1f}%\n{progress_bar(pct)}\n"
+                        f"🎬 {video.title}\n📦 {current / (1024 * 1024):.1f} / {total / (1024 * 1024):.1f} MiB\n"
+                        f"⚡ {speed / (1024 * 1024):.2f} MiB/s · ETA {eta_text}"
+                    )
+
+                await self.app.send_video(
+                    chat_id=telegram_chat_id,
+                    video=str(target),
+                    caption=video.title,
+                    duration=duration,
+                    width=width,
+                    height=height,
+                    thumb=thumb_arg,
+                    file_name=f"{safe_name}.mp4",
+                    supports_streaming=True,
+                    progress=upload_progress,
+                    progress_args=(status,),
+                )
+                outcomes.append("Telegram")
+
+            async def upload_filenext() -> None:
+                if file_next_chat_id is None:
+                    raise RuntimeError("No chat is available for the FileNext share link. Set a FileNext link channel in /upload.")
+                await edit_status(
+                    f"☁️ UPLOADING TO FILENEXT\n━━━━━━━━━━━━━━━━━━\n🎬 {video.title}\n"
+                    f"📦 {size_text}\n⏳ Preparing resumable upload…",
+                    force=True,
+                )
+
+                async def file_next_progress(current: int, total: int) -> None:
+                    pct = current * 100 / total if total else 0.0
+                    await edit_status(
+                        f"☁️ FILENEXT UPLOAD · {pct:.1f}%\n{progress_bar(pct)}\n"
+                        f"🎬 {video.title}\n📦 {current / (1024 * 1024):.1f} / {total / (1024 * 1024):.1f} MiB"
+                    )
+
+                result = await self.filenext_uploader.upload(
+                    target,
+                    name=f"{safe_name}.mp4",
+                    on_progress=file_next_progress,
+                )
+                share_url = result["share_url"]
+                link_caption = f"☁️ **{video.title}**\n\n🔗 {share_url}"
+                try:
+                    await self.app.send_photo(
+                        chat_id=file_next_chat_id,
+                        photo=thumb_arg,
+                        caption=link_caption,
+                        parse_mode="markdown",
+                    )
+                except Exception:
+                    await self.app.send_message(
+                        chat_id=file_next_chat_id,
+                        text=link_caption,
+                        parse_mode="markdown",
+                        disable_web_page_preview=False,
+                    )
+                outcomes.append("FileNext")
+
+            tasks = []
+            if destination in {"telegram", "both"}:
+                tasks.append(upload_telegram())
+            if destination in {"filenext", "both"}:
+                tasks.append(upload_filenext())
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    failures.append(f"{type(result).__name__}: {result}")
+                    log.error("One delivery destination failed: %s", result)
+            if not outcomes:
+                raise RuntimeError("All upload destinations failed: " + " | ".join(failures))
+            delivery_text = "Delivered to " + " + ".join(outcomes)
+            if failures:
+                delivery_text += "\nPartial failure: " + " | ".join(failures)
             await edit_status(
-                f"✅ UPLOAD COMPLETE\n"
-                f"━━━━━━━━━━━━━━━━━━\n"
-                f"🎬 {video.title}\n"
-                f"📐 {resolution} · {duration_text}\n"
-                f"📦 {size_text}\n"
-                f"🌐 {video.site.upper()} · {quality.label}\n"
-                f"📤 Delivered to Telegram channel.",
+                f"✅ DELIVERY COMPLETE\n━━━━━━━━━━━━━━━━━━\n🎬 {video.title}\n"
+                f"📐 {resolution} · {duration_text}\n📦 {size_text}\n"
+                f"🌐 {video.site.upper()} · {quality.label}\n📤 {delivery_text}",
                 force=True,
             )
         except asyncio.CancelledError:
