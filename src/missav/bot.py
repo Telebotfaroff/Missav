@@ -1653,18 +1653,12 @@ class MediaBot:
 
                 async def upload_progress(current, total, _progress_message):
                     nonlocal last_upload_bytes, last_upload_time
-                    now = time.monotonic()
-                    elapsed = max(now - last_upload_time, 0.001)
-                    speed = max(0, current - last_upload_bytes) / elapsed
                     last_upload_bytes = current
-                    last_upload_time = now
+                    last_upload_time = time.monotonic()
                     pct = current * 100 / total if total else 0.0
-                    remaining = max(0, total - current)
-                    eta = remaining / speed if speed > 0 else None
-                    eta_text = f"{int(eta // 60):02d}:{int(eta % 60):02d}" if eta is not None else "—"
                     await update_upload_status(
                         "Telegram",
-                        f"⬆️ {pct:.1f}% {progress_bar(pct)} · {current / (1024 * 1024):.1f}/{total / (1024 * 1024):.1f} MiB · {speed / (1024 * 1024):.2f} MiB/s · ETA {eta_text}",
+                        f"⬆️ {pct:.1f}% {progress_bar(pct)} · {current / (1024 * 1024):.1f}/{total / (1024 * 1024):.1f} MiB",
                     )
 
                 await self.app.send_video(
