@@ -8,7 +8,6 @@ Python-only Telegram search, page scanner, downloader and uploader using WZGram.
 
 - **Neporn** — search, video details, quality extraction and MP4 download.
 - **1PORN** — search-form discovery, video listings, video details and MP4 quality extraction.
-- **WatchPorn** — search-form discovery, pornstar/studio/category listings, paginated video details, poster extraction and MP4 quality parsing.
 
 Each site has its own adapter. The bot does not register or query any other websites.
 
@@ -25,9 +24,9 @@ Each site has its own adapter. The bot does not register or query any other webs
 - Duplicate protection uses source-scoped IDs/URLs by default. Cross-source deduplication is enabled only when an adapter supplies an explicit shared media identity; the core never guesses identity from titles, filenames or URL patterns.
 - Automatic retries and recovery of interrupted jobs after a bot-process restart.
 - Owner-only global cancellation interrupts an active download or Telegram upload, cancels queued/running jobs, stops model runs and pauses the watch scanner without deleting completed history.
-- Scheduled watchlist scanning for saved Neporn, 1PORN and WatchPorn pages; new videos enter the same queue. The scanner first builds a baseline of existing catalog entries so enabling auto mode does not enqueue the entire back-catalog.
+- Scheduled watchlist scanning for saved Neporn and 1PORN pages; new videos enter the same queue. The scanner first builds a baseline of existing catalog entries so enabling auto mode does not enqueue the entire back-catalog.
 - Scanner runs every 15 minutes, checks up to two pages per saved source per cycle, and persists its pagination cursor.
-- Random model-directory runs for each site: profile order is shuffled, videos are queued one model at a time, and the workflow waits for that model's queued Telegram uploads to reach a terminal state before moving on. Source-scoped duplicate protection remains active.
+- Random model-directory runs for Neporn and 1PORN: profile order is shuffled, videos are queued one model at a time, and the workflow waits for that model's queued Telegram uploads to reach a terminal state before moving on. Source-scoped duplicate protection remains active.
 - Download progress and Telegram upload through WZGram.
 - Interactive `/upload` settings and a home-screen button to add, change or remove the shared upload channel; the selection persists in `bot-settings.json` and is included in Telegram state backups.
 - Optional owner allow-list using `OWNER_IDS`.
@@ -74,7 +73,6 @@ python -m missav
 - `/queue` — queued, running, completed and failed jobs.
 - `/dl1p` — discover model profiles on 1PORN, randomize their order, download every paginated video for one model, wait for its Telegram uploads to finish, then continue to the next model.
 - `/dlne` — the same sequential random-model workflow for Neporn.
-- `/dlwp` — the same sequential random-model workflow for WatchPorn.
 - `/dlstop` — stop the random-model run after the current model finishes.
 - `/cancelall` — immediately cancel the active transfer and every queued/running job, stop random-model runs, and pause automatic scanning. Use `/auto on` to resume scheduled scanning.
 - `/watch URL` — save a supported source listing page for scheduled scanning.
@@ -94,7 +92,6 @@ src/missav/
   core/                 shared HTTP, models, registry and downloader
   sites/neporn/         Neporn-specific parsing and download logic
   sites/oneporn/        1PORN-specific parsing and download logic
-  sites/watchporn/      WatchPorn-specific parsing and download logic
 tests/
 scripts/                retained live diagnostics and benchmarks
 ```
