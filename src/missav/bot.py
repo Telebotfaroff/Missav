@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import os
@@ -1571,19 +1572,19 @@ class MediaBot:
                     on_progress=file_next_progress,
                 )
                 share_url = result["share_url"]
-                link_caption = f"☁️ **{video.title}**\n\n🔗 {share_url}"
+                link_caption = f"☁️ <b>{html.escape(video.title)}</b>\n\n🔗 {html.escape(share_url, quote=True)}"
                 try:
                     await self.app.send_photo(
                         chat_id=file_next_chat_id,
                         photo=thumb_arg,
                         caption=link_caption,
-                        parse_mode="markdown",
+                        parse_mode="html",
                     )
                 except Exception:  # noqa: BLE001 - fall back to a text link if photo posting fails
                     await self.app.send_message(
                         chat_id=file_next_chat_id,
                         text=link_caption,
-                        parse_mode="markdown",
+                        parse_mode="html",
                         disable_web_page_preview=False,
                     )
                 outcomes.append("FileNext")
