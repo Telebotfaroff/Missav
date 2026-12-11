@@ -28,12 +28,16 @@ def main() -> None:
     upload_chat = os.getenv("UPLOAD_CHAT_ID", "").strip() or None
     if upload_chat and upload_chat.lstrip("-").isdigit():
         upload_chat = int(upload_chat)
+    backup_chat = os.getenv("BACKUP_CHAT_ID", "").strip() or None
+    if backup_chat and backup_chat.lstrip("-").isdigit():
+        backup_chat = int(backup_chat)
     bot = MediaBot(
         bot_token=token,
         api_id=int(api_id),
         api_hash=api_hash,
         owner_ids=owners,
         upload_chat_id=upload_chat,
+        backup_chat_id=backup_chat,
         download_dir=os.getenv("DOWNLOAD_DIR", "downloads"),
     )
     import asyncio
