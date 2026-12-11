@@ -22,7 +22,7 @@ Each site has its own adapter. The bot does not register or query any other webs
 - Per-range retries, exact Content-Range/byte-count checks, atomic finalization and cleanup of incomplete files.
 - Persistent SQLite job queue shared by individual and batch downloads.
 - Automatic retries and recovery of interrupted jobs after a bot-process restart.
-- Scheduled watchlist scanning for saved Neporn and 1PORN pages; new videos enter the same queue.
+- Scheduled watchlist scanning for saved Neporn and 1PORN pages; new videos enter the same queue. The scanner first builds a baseline of existing catalog entries so enabling auto mode does not enqueue the entire back-catalog.
 - Scanner runs every 15 minutes, checks up to two pages per saved source per cycle, and persists its pagination cursor.
 - Download progress and Telegram upload through WZGram.
 - One shared upload destination for both websites when `UPLOAD_CHAT_ID` is configured.
