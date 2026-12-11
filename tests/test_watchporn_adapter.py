@@ -78,7 +78,7 @@ async def test_watchporn_detail_extracts_player_sources_and_metadata():
     assert [item.label for item in video.qualities] == ["720p", "1080p"]
     assert "/get_file/" in video.qualities[0].url
     assert all(item.headers["Referer"] == video.url for item in video.qualities)
-    assert all(item.headers["User-Agent"] == "Mozilla/5.0" for item in video.qualities)
+    assert all("Chrome/131" in item.headers["User-Agent"] for item in video.qualities)
     assert all(item.headers["Accept-Encoding"] == "identity" for item in video.qualities)
 
 
