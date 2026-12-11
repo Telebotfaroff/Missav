@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import random
 import re
 import time
@@ -17,6 +18,7 @@ from wzgram import Client, filters
 from wzgram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
 
 from missav.core.dedupe import media_identity_key
+from missav.core.filenext import FileNextUploader
 from missav.core.http import HttpClient
 from missav.core.job_store import Job, JobStore
 from missav.core.model_discovery import extract_model_profiles
@@ -48,6 +50,11 @@ class MediaBot:
         self.registry.register(OnePornAdapter(self.http))
         self.owner_ids = set(owner_ids)
         self.upload_chat_id = upload_chat_id
+        self.upload_destination = os.getenv("DEFAULT_UPLOAD_DESTINATION", "telegram").strip().lower()
+        if self.upload_destination not in {"telegram", "filenext", "both"}:
+            self.upload_destination = "telegram"
+        self.filenext_chat_id: int | str | None = os.getenv("FILENEXT_CHAT_ID", "").strip() or None
+        self.filenext_uploader = FileNextUploader()
         self.download_dir = Path(download_dir)
         self.download_dir.mkdir(parents=True, exist_ok=True)
         self._videos: dict[str, Video] = {}
@@ -68,14 +75,9 @@ class MediaBot:
         self._model_run_stop = asyncio.Event()
         self._settings_path = self.download_dir / "bot-settings.json"
         self._user_settings = self._load_user_settings()
-        if "__global__" in self._user_settings:
-            saved_upload_chat = self._user_settings["__global__"].get("upload_chat_id", "")
-            self.upload_chat_id = (
-                int(saved_upload_chat)
-                if saved_upload_chat and str(saved_upload_chat).lstrip("-").isdigit()
-                else str(saved_upload_chat) if saved_upload_chat else None
-            )
+        self._load_global_delivery_settings()
         self._pending_upload_channel: set[int] = set()
+        self._pending_filenext_channel: set[int] = set()
         self.backup_manager = (
             TelegramBackupManager(
                 app=None,
@@ -109,8 +111,14 @@ class MediaBot:
             if isinstance(data, dict):
                 settings: dict[str, dict[str, str]] = {}
                 global_settings = data.get("__global__", {})
-                if isinstance(global_settings, dict) and "upload_chat_id" in global_settings:
-                    settings["__global__"] = {"upload_chat_id": str(global_settings["upload_chat_id"] or "")}
+                if isinstance(global_settings, dict):
+                    allowed_global = {"upload_chat_id", "upload_destination", "filenext_chat_id"}
+                    saved_global = {
+                        key: str(global_settings.get(key) or "")
+                        for key in allowed_global if key in global_settings
+                    }
+                    if saved_global:
+                        settings["__global__"] = saved_global
                 for user_id, value in data.items():
                     if user_id != "__global__" and isinstance(value, dict):
                         search_site = value.get("search_site", "both")
@@ -135,12 +143,46 @@ class MediaBot:
         self._user_settings[str(user_id)] = {"search_site": site}
         self._save_settings()
 
+    def _load_global_delivery_settings(self) -> None:
+        saved = self._user_settings.get("__global__", {})
+        telegram = saved.get("upload_chat_id", "")
+        self.upload_chat_id = int(telegram) if telegram and str(telegram).lstrip("-").isdigit() else telegram or None
+        filenext = saved.get("filenext_chat_id", "")
+        self.filenext_chat_id = int(filenext) if filenext and str(filenext).lstrip("-").isdigit() else filenext or None
+        destination = saved.get("upload_destination") or os.getenv("DEFAULT_UPLOAD_DESTINATION", "telegram")
+        self.upload_destination = destination if destination in {"telegram", "filenext", "both"} else "telegram"
+
+    def _save_global_delivery_settings(self) -> None:
+        saved = self._user_settings.get("__global__", {})
+        saved.update({
+            "upload_chat_id": str(self.upload_chat_id) if self.upload_chat_id is not None else "",
+            "upload_destination": self.upload_destination,
+            "filenext_chat_id": str(self.filenext_chat_id) if self.filenext_chat_id is not None else "",
+        })
+        self._user_settings["__global__"] = saved
+        self._save_settings()
+
     def _set_upload_chat_id(self, chat_id: int | str | None) -> None:
         self.upload_chat_id = chat_id
-        self._user_settings["__global__"] = {
-            "upload_chat_id": str(chat_id) if chat_id is not None else ""
-        }
-        self._save_settings()
+        self._save_global_delivery_settings()
+
+    def _set_filenext_chat_id(self, chat_id: int | str | None) -> None:
+        self.filenext_chat_id = chat_id
+        self._save_global_delivery_settings()
+
+    def _set_upload_destination(self, destination: str) -> None:
+        if destination not in {"telegram", "filenext", "both"}:
+            raise ValueError("Unsupported destination")
+        if destination in {"filenext", "both"} and not self.filenext_uploader.configured():
+            raise ValueError("Set FILENEXT_API_KEY before enabling FileNext.")
+        self.upload_destination = destination
+        self._save_global_delivery_settings()
+
+    def _has_delivery_destination(self) -> bool:
+        return not (
+            (self.upload_destination in {"telegram", "both"} and self.upload_chat_id is None)
+            or (self.upload_destination in {"filenext", "both"} and not self.filenext_uploader.configured())
+        )
 
     @staticmethod
     def _site_label(site: str) -> str:
@@ -157,7 +199,7 @@ class MediaBot:
             "/commands — Show every command",
             "/sites — List available websites",
             "/site — Choose the default search site",
-            "/upload — Configure the Telegram upload channel",
+            "/upload — Configure Telegram/FileNext/Both delivery and channels",
             "",
             "**📥 Downloads**",
             "Send a search phrase or supported page/video URL to start a download.",
@@ -221,8 +263,8 @@ class MediaBot:
         async def random_model_command(_client, message):
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
-            if self.upload_chat_id is None:
-                return await message.reply_text("⚙️ Configure the Telegram upload channel first with /upload.")
+            if not self._has_delivery_destination():
+                return await message.reply_text("⚙️ Configure the selected upload destination in /upload first.")
             if self._model_run_task and not self._model_run_task.done():
                 return await message.reply_text("⚠️ A random-model run is already active. Use /dlstop to stop after the current model.")
             command = (message.text or "").split()[0].split("@", 1)[0].lower()
@@ -939,10 +981,8 @@ class MediaBot:
                 has_next=page.has_next,
                 next_url=page.next_url,
             )
-        if self.upload_chat_id is None:
-            await message.reply_text(
-                "⚙️ Set UPLOAD_CHAT_ID to the shared Telegram channel before starting a batch."
-            )
+        if not self._has_delivery_destination():
+            await message.reply_text("⚙️ Configure the selected upload destination in /upload before starting a batch.")
             return
 
         status = await message.reply_text(
@@ -1134,10 +1174,8 @@ class MediaBot:
         return job, created
 
     async def _enqueue_download(self, message, video: Video, quality: VideoQuality) -> None:
-        if self.upload_chat_id is None:
-            return await message.reply_text(
-                "⚙️ Upload destination is not configured. Set UPLOAD_CHAT_ID first."
-            )
+        if not self._has_delivery_destination():
+            return await message.reply_text("⚙️ Configure the selected upload destination in /upload first.")
         job, created = await self._enqueue_job(
             video,
             quality,
@@ -1541,8 +1579,8 @@ class MediaBot:
         status = await message.reply_text(f"🔎 Discovering {site.upper()} model profiles…")
         total_models = total_videos = total_failed = 0
         try:
-            if self.upload_chat_id is None:
-                return await status.edit_text("⚙️ Upload channel is not configured. Use /upload first.")
+            if not self._has_delivery_destination():
+                return await status.edit_text("⚙️ Configure the selected upload destination in /upload first.")
             models = await self._discover_model_profiles(site)
             if not models:
                 return await status.edit_text(
@@ -1630,7 +1668,7 @@ class MediaBot:
         while True:
             try:
                 enabled = await asyncio.to_thread(self.job_store.automation_enabled)
-                if enabled and self.upload_chat_id is not None:
+                if enabled and self._has_delivery_destination():
                     watches = await asyncio.to_thread(
                         self.job_store.due_watches,
                         interval_seconds=interval_seconds,
@@ -1674,8 +1712,8 @@ class MediaBot:
                                 watch.id,
                                 cursor_url=watch.cursor_url,
                             )
-                elif enabled and self.upload_chat_id is None:
-                    log.warning("Auto scanner is enabled but UPLOAD_CHAT_ID is not configured")
+                elif enabled and not self._has_delivery_destination():
+                    log.warning("Auto scanner is enabled but the selected delivery destination is not configured")
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -1745,7 +1783,7 @@ class MediaBot:
                 _job, created = await self._enqueue_job(
                     detail,
                     quality,
-                    chat_id=self.upload_chat_id,
+                    chat_id=watch.owner_id,
                 )
                 await asyncio.to_thread(
                     self.job_store.mark_watch_video_seen,
@@ -1795,13 +1833,7 @@ class MediaBot:
                     # Apply any schema migrations introduced after the restored snapshot.
                     await asyncio.to_thread(self.job_store._initialize)
                 self._user_settings = self._load_user_settings()
-                if "__global__" in self._user_settings:
-                    saved_upload_chat = self._user_settings["__global__"].get("upload_chat_id", "")
-                    self.upload_chat_id = (
-                        int(saved_upload_chat)
-                        if saved_upload_chat and str(saved_upload_chat).lstrip("-").isdigit()
-                        else str(saved_upload_chat) if saved_upload_chat else None
-                    )
+                self._load_global_delivery_settings()
 
             recovered = await asyncio.to_thread(self.job_store.recover_running)
             if recovered:
