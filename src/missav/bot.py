@@ -1492,25 +1492,27 @@ class MediaBot:
 
             # Put the MP4 index (moov atom) at the front so Telegram can stream it.
             await prepare_streamable_mp4(target)
-            # Always use the website's post thumbnail. Never substitute a random
-            # frame from the video: Telegram may auto-generate one when thumb is absent.
-            if not video.thumbnail:
+            # Telegram delivery requires the website poster; FileNext can fall back
+            # to a normal share-link preview when a source does not expose one.
+            if not video.thumbnail and destination in {"telegram", "both"}:
                 raise RuntimeError(
                     "The website post thumbnail was not found; refusing to upload "
-                    "a video with an automatically generated frame thumbnail."
+                    "a Telegram video with an automatically generated frame thumbnail."
                 )
-            thumbnail_response = await self.http.get(
-                video.thumbnail,
-                headers={"Referer": video.url},
-            )
-            # Some image CDNs label valid image bytes as application/octet-stream;
-            # let FFmpeg validate/decode the actual payload instead of trusting headers.
-            await prepare_website_thumbnail(
-                thumbnail_response.content,
-                thumbnail_path,
-            )
-            if not thumbnail_path.exists() or thumbnail_path.stat().st_size == 0:
-                raise RuntimeError("The website post thumbnail could not be prepared for Telegram.")
+            if video.thumbnail:
+                try:
+                    thumbnail_response = await self.http.get(
+                        video.thumbnail,
+                        headers={"Referer": video.url},
+                    )
+                    # Some image CDNs label valid image bytes as application/octet-stream.
+                    await prepare_website_thumbnail(thumbnail_response.content, thumbnail_path)
+                    if not thumbnail_path.exists() or thumbnail_path.stat().st_size == 0:
+                        raise RuntimeError("The website post thumbnail could not be prepared.")
+                except Exception:
+                    if destination in {"telegram", "both"}:
+                        raise
+                    log.exception("FileNext-only delivery will continue without a poster thumbnail")
             media = await probe_video(target)
             duration = int(media["duration_seconds"])
             width = int(media["width"])
@@ -1520,7 +1522,7 @@ class MediaBot:
             duration_text = f"{duration // 3600:02d}:{(duration % 3600) // 60:02d}:{duration % 60:02d}" if duration >= 3600 else f"{duration // 60:02d}:{duration % 60:02d}"
             size_text = f"{size_bytes / (1024 * 1024):.2f} MiB"
 
-            thumb_arg = str(thumbnail_path)
+            thumb_arg = str(thumbnail_path) if thumbnail_path.exists() else None
 
             outcomes: list[str] = []
             failures: list[str] = []
@@ -1590,14 +1592,22 @@ class MediaBot:
                 outcomes.append("FileNext")
                 link_caption = f"☁️ <b>{html.escape(video.title)}</b>\n\n🔗 {html.escape(share_url, quote=True)}"
                 try:
-                    try:
-                        await self.app.send_photo(
-                            chat_id=file_next_chat_id,
-                            photo=thumb_arg,
-                            caption=link_caption,
-                            parse_mode="html",
-                        )
-                    except Exception:  # noqa: BLE001 - fall back to a text link if photo posting fails
+                    if thumb_arg:
+                        try:
+                            await self.app.send_photo(
+                                chat_id=file_next_chat_id,
+                                photo=thumb_arg,
+                                caption=link_caption,
+                                parse_mode="html",
+                            )
+                        except Exception:  # noqa: BLE001 - fall back to a text link if photo posting fails
+                            await self.app.send_message(
+                                chat_id=file_next_chat_id,
+                                text=link_caption,
+                                parse_mode="html",
+                                disable_web_page_preview=False,
+                            )
+                    else:
                         await self.app.send_message(
                             chat_id=file_next_chat_id,
                             text=link_caption,
