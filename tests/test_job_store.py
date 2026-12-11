@@ -100,27 +100,27 @@ def test_counts_and_missing_jobs(tmp_path):
 
 
 
-def test_enqueue_deduplicates_same_catalogue_code_across_sites(tmp_path):
+def test_enqueue_deduplicates_only_explicit_shared_media_identity(tmp_path):
     store = JobStore(tmp_path / "jobs.sqlite3")
     first, created = store.enqueue(
         kind="download",
-        source="https://neporn.com/video/one",
-        dedupe_key="neporn:one",
-        content_key="jav:ABP00123",
-        payload={"site": "neporn"},
+        source="https://source-a.example/media/one",
+        dedupe_key="source-a:one",
+        content_key="media:shared-fingerprint",
+        payload={"site": "source-a"},
     )
     duplicate, duplicate_created = store.enqueue(
         kind="download",
-        source="https://1porn.tv/videos/two",
-        dedupe_key="1porn:two",
-        content_key="jav:ABP00123",
-        payload={"site": "1porn"},
+        source="https://source-b.example/watch/two",
+        dedupe_key="source-b:two",
+        content_key="media:shared-fingerprint",
+        payload={"site": "source-b"},
     )
 
     assert created is True
     assert duplicate_created is False
     assert duplicate.id == first.id
-    assert duplicate.payload == {"site": "neporn"}
+    assert duplicate.payload == {"site": "source-a"}
 
 
 def test_uncoded_videos_keep_site_scoped_deduplication(tmp_path):
@@ -141,7 +141,7 @@ def test_uncoded_videos_keep_site_scoped_deduplication(tmp_path):
     assert second.id != first.id
 
 
-def test_migration_backfills_content_keys_for_existing_jobs(tmp_path):
+def test_migration_clears_legacy_catalogue_keys_without_changing_jobs(tmp_path):
     import json
     import sqlite3
 
@@ -154,6 +154,7 @@ def test_migration_backfills_content_keys_for_existing_jobs(tmp_path):
                 kind TEXT NOT NULL,
                 source TEXT NOT NULL,
                 dedupe_key TEXT NOT NULL,
+                content_key TEXT,
                 payload_json TEXT NOT NULL DEFAULT '{}',
                 status TEXT NOT NULL DEFAULT 'queued',
                 priority INTEGER NOT NULL DEFAULT 0,
@@ -168,24 +169,29 @@ def test_migration_backfills_content_keys_for_existing_jobs(tmp_path):
         connection.execute(
             """
             INSERT INTO jobs (
-                kind, source, dedupe_key, payload_json, status,
+                kind, source, dedupe_key, content_key, payload_json, status,
                 priority, attempts, max_attempts, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, 'completed', 0, 1, 3, '2026-01-01', '2026-01-01')
+            ) VALUES (?, ?, ?, ?, ?, 'completed', 0, 1, 3, '2026-01-01', '2026-01-01')
             """,
             (
                 "download_upload",
-                "https://neporn.com/video/old",
-                "neporn:old",
-                json.dumps({"video": {"title": "Sample ABP-00123", "url": "https://neporn.com/video/old"}}),
+                "https://source-a.example/media/old",
+                "source-a:old",
+                "jav:ABP00123",
+                json.dumps({"video": {"title": "Sample ABP-00123"}}),
             ),
         )
 
     store = JobStore(path)
-    duplicate, created = store.enqueue(
+    with sqlite3.connect(path) as connection:
+        row = connection.execute(
+            "SELECT content_key, status, dedupe_key FROM jobs WHERE id=1"
+        ).fetchone()
+
+    assert row == (None, "completed", "source-a:old")
+    new_job, created = store.enqueue(
         kind="download",
-        source="https://1porn.tv/videos/new",
-        dedupe_key="1porn:new",
-        content_key="jav:ABP00123",
+        source="https://source-b.example/media/new",
+        dedupe_key="source-b:new",
     )
-    assert created is False
-    assert duplicate.status == "completed"
+    assert created is True
