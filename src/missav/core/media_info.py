@@ -30,7 +30,7 @@ async def probe_video(path: str | Path, *, timeout: float = 30.0) -> dict[str, A
     )
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         process.kill()
         await process.communicate()
         raise RuntimeError("ffprobe timed out while reading the downloaded video.") from None
@@ -90,7 +90,7 @@ async def prepare_streamable_mp4(
     )
     try:
         _stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         process.kill()
         await process.communicate()
         temporary.unlink(missing_ok=True)
@@ -137,7 +137,7 @@ async def prepare_website_thumbnail(
                 process.communicate(input=image_data),
                 timeout=timeout,
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             process.kill()
             await process.communicate()
             output.unlink(missing_ok=True)
@@ -182,7 +182,7 @@ async def generate_video_thumbnail(
         )
         try:
             _stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             process.kill()
             await process.communicate()
             raise RuntimeError("FFmpeg timed out while generating the video thumbnail.") from None
