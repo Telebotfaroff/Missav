@@ -14,7 +14,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from missav.core.dedupe import content_dedupe_key
 
 ACTIVE_STATUSES = ("queued", "running")
 VALID_STATUSES = frozenset({"queued", "running", "completed", "failed", "cancelled"})
@@ -123,21 +122,11 @@ class JobStore:
                 "CREATE INDEX IF NOT EXISTS idx_jobs_content_key "
                 "ON jobs(content_key, id DESC)"
             )
-            # Backfill old jobs so duplicates from before this upgrade are recognized.
-            for row in connection.execute(
-                "SELECT id, payload_json FROM jobs WHERE content_key IS NULL"
-            ).fetchall():
-                try:
-                    payload = json.loads(row["payload_json"])
-                    video = payload.get("video", {})
-                    key = content_dedupe_key(video.get("title"), video.get("url"))
-                except (TypeError, json.JSONDecodeError, AttributeError):
-                    key = None
-                if key:
-                    connection.execute(
-                        "UPDATE jobs SET content_key = ? WHERE id = ?",
-                        (key, row["id"]),
-                    )
+            # Remove keys produced by the former catalogue-code heuristic.
+            # Preserve all jobs, statuses, payloads and source-scoped dedupe keys.
+            connection.execute(
+                "UPDATE jobs SET content_key = NULL WHERE content_key LIKE 'jav:%'"
+            )
 
             columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(watch_sources)")
