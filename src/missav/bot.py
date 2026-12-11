@@ -1252,7 +1252,7 @@ class MediaBot:
             await self._show_upload_settings(message)
             try:
                 await message.delete()
-            except Exception:
+            except Exception:  # noqa: BLE001 - message deletion is best-effort
                 log.debug("Could not delete the private message containing the FileNext key.")
         except Exception:
             self._pending_filenext_key.discard(user_id)
@@ -1585,9 +1585,9 @@ class MediaBot:
             )
 
             from missav.core.media_info import (
+                prepare_filenext_thumbnail,
                 prepare_streamable_mp4,
                 prepare_website_thumbnail,
-                prepare_filenext_thumbnail,
                 probe_video,
             )
 
