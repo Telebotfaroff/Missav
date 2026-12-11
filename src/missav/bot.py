@@ -537,7 +537,7 @@ class MediaBot:
                 "• Use /dlstop to stop after the current model finishes."
             )
 
-        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "sites", "site", "upload", "cancel", "queue", "watch", "watches", "unwatch", "auto", "dl1p", "dlne", "dlstop"]))
+        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "sites", "site", "upload", "cancel", "queue", "watch", "watches", "unwatch", "auto", "dl1p", "dlne", "dlstop", "cancelall"]))
         async def text_handler(_client, message):
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
