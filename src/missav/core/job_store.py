@@ -450,6 +450,14 @@ class JobStore:
             for row in rows
         ]
 
+    def is_watch_video_seen(self, watch_id: int, video_key: str) -> bool:
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT 1 FROM watch_seen_videos WHERE watch_id = ? AND video_key = ?",
+                (watch_id, video_key),
+            ).fetchone()
+        return row is not None
+
     def mark_watch_video_seen(self, watch_id: int, video_key: str) -> bool:
         with closing(self._connect()) as connection:
             cursor = connection.execute(
