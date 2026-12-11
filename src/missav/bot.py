@@ -1462,6 +1462,7 @@ class MediaBot:
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", video.title).strip("._")[:90] or "video"
         target = self.download_dir / f"{safe_name}_{uuid.uuid4().hex[:6]}.mp4"
         thumbnail_path = target.with_suffix(".thumb.jpg")
+        filenext_thumbnail_path = target.with_suffix(".filenext-thumb.jpg")
         status = await message.reply_text(
             f"📥 DOWNLOAD QUEUED\n{video.title}\n🌐 {video.site.upper()} · {quality.label}"
         ) if reply else message
@@ -1566,6 +1567,7 @@ class MediaBot:
             from missav.core.media_info import (
                 prepare_streamable_mp4,
                 prepare_website_thumbnail,
+                prepare_filenext_thumbnail,
                 probe_video,
             )
 
@@ -1585,9 +1587,18 @@ class MediaBot:
                         headers={"Referer": video.url},
                     )
                     # Some image CDNs label valid image bytes as application/octet-stream.
-                    await prepare_website_thumbnail(thumbnail_response.content, thumbnail_path)
-                    if not thumbnail_path.exists() or thumbnail_path.stat().st_size == 0:
-                        raise RuntimeError("The website post thumbnail could not be prepared.")
+                    if destination in {"telegram", "both"}:
+                        await prepare_website_thumbnail(thumbnail_response.content, thumbnail_path)
+                        if not thumbnail_path.exists() or thumbnail_path.stat().st_size == 0:
+                            raise RuntimeError("The website post thumbnail could not be prepared.")
+                    if destination in {"filenext", "both"}:
+                        try:
+                            await prepare_filenext_thumbnail(
+                                thumbnail_response.content,
+                                filenext_thumbnail_path,
+                            )
+                        except Exception:
+                            log.exception("Could not prepare the high-resolution FileNext poster; using link preview fallback")
                 except Exception:
                     if destination in {"telegram", "both"}:
                         raise
@@ -1602,6 +1613,7 @@ class MediaBot:
             size_text = f"{size_bytes / (1024 * 1024):.2f} MiB"
 
             thumb_arg = str(thumbnail_path) if thumbnail_path.exists() else None
+            filenext_thumb_arg = str(filenext_thumbnail_path) if filenext_thumbnail_path.exists() else None
 
             outcomes: list[str] = []
             failures: list[str] = []
@@ -1672,11 +1684,11 @@ class MediaBot:
                 # Plain text avoids WZGram parse-mode incompatibilities; Telegram auto-detects the URL.
                 link_caption = f"☁️ {video.title}\n\n🔗 {share_url}"
                 try:
-                    if thumb_arg:
+                    if filenext_thumb_arg:
                         try:
                             await self.app.send_photo(
                                 chat_id=file_next_chat_id,
-                                photo=thumb_arg,
+                                photo=filenext_thumb_arg,
                                 caption=link_caption,
                             )
                         except Exception:  # noqa: BLE001 - fall back to a text link if photo posting fails
@@ -1744,6 +1756,7 @@ class MediaBot:
         finally:
             target.unlink(missing_ok=True)
             thumbnail_path.unlink(missing_ok=True)
+            filenext_thumbnail_path.unlink(missing_ok=True)
 
     async def _discover_model_profiles(self, site: str) -> list[tuple[str, str]]:
         adapter = self.registry.get(site)
