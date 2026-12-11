@@ -38,8 +38,18 @@ class Job:
     last_error: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class WatchSource:
+    id: int
+    site: str
+    url: str
+    owner_id: int
+    created_at: str
+    last_scanned_at: str | None
+
+
 class JobStore:
-    """Durable queue with deduplication, retry tracking, and crash recovery."""
+    """Durable queue, saved-page watchlist, and automation settings."""
 
     def __init__(self, database_path: str | Path) -> None:
         self.database_path = Path(database_path)
@@ -81,6 +91,20 @@ class JobStore:
                     ON jobs(status, priority DESC, id ASC);
                 CREATE INDEX IF NOT EXISTS idx_jobs_dedupe
                     ON jobs(dedupe_key, id DESC);
+                CREATE TABLE IF NOT EXISTS watch_sources (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    site TEXT NOT NULL,
+                    url TEXT NOT NULL UNIQUE,
+                    owner_id INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    last_scanned_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_watch_sources_owner
+                    ON watch_sources(owner_id, id);
+                CREATE TABLE IF NOT EXISTS automation_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
                 """
             )
 
@@ -260,3 +284,89 @@ class JobStore:
         result = {status: 0 for status in VALID_STATUSES}
         result.update({row["status"]: int(row["total"]) for row in rows})
         return result
+
+    def add_watch(self, *, site: str, url: str, owner_id: int) -> tuple[WatchSource, bool]:
+        now = _now()
+        with closing(self._connect()) as connection:
+            cursor = connection.execute(
+                "INSERT OR IGNORE INTO watch_sources(site,url,owner_id,created_at) VALUES(?,?,?,?)",
+                (site, url, owner_id, now),
+            )
+            row = connection.execute("SELECT * FROM watch_sources WHERE url=?", (url,)).fetchone()
+        assert row is not None
+        return WatchSource(
+            id=row["id"], site=row["site"], url=row["url"],
+            owner_id=row["owner_id"], created_at=row["created_at"],
+            last_scanned_at=row["last_scanned_at"],
+        ), cursor.rowcount == 1
+
+    def list_watches(self, *, owner_id: int | None = None, limit: int = 100) -> list[WatchSource]:
+        with closing(self._connect()) as connection:
+            if owner_id is None:
+                rows = connection.execute(
+                    "SELECT * FROM watch_sources ORDER BY id DESC LIMIT ?", (limit,)
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT * FROM watch_sources WHERE owner_id=? ORDER BY id DESC LIMIT ?",
+                    (owner_id, limit),
+                ).fetchall()
+        return [
+            WatchSource(
+                id=row["id"], site=row["site"], url=row["url"],
+                owner_id=row["owner_id"], created_at=row["created_at"],
+                last_scanned_at=row["last_scanned_at"],
+            )
+            for row in rows
+        ]
+
+    def remove_watch(self, watch_id: int, *, owner_id: int | None = None) -> bool:
+        with closing(self._connect()) as connection:
+            if owner_id is None:
+                cursor = connection.execute("DELETE FROM watch_sources WHERE id=?", (watch_id,))
+            else:
+                cursor = connection.execute(
+                    "DELETE FROM watch_sources WHERE id=? AND owner_id=?", (watch_id, owner_id)
+                )
+        return cursor.rowcount == 1
+
+    def mark_watch_scanned(self, watch_id: int) -> None:
+        with closing(self._connect()) as connection:
+            connection.execute(
+                "UPDATE watch_sources SET last_scanned_at=? WHERE id=?", (_now(), watch_id)
+            )
+
+    def set_automation_enabled(self, enabled: bool) -> None:
+        with closing(self._connect()) as connection:
+            connection.execute(
+                "INSERT INTO automation_settings(key,value) VALUES('auto_scan',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                ("1" if enabled else "0",),
+            )
+
+    def automation_enabled(self) -> bool:
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT value FROM automation_settings WHERE key='auto_scan'"
+            ).fetchone()
+        return bool(row and row["value"] == "1")
+
+    def due_watches(self, *, interval_seconds: int, limit: int = 50) -> list[WatchSource]:
+        from datetime import timedelta
+
+        cutoff = (datetime.now(UTC) - timedelta(seconds=interval_seconds)).isoformat(timespec="seconds")
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                "SELECT * FROM watch_sources WHERE last_scanned_at IS NULL OR last_scanned_at<=? "
+                "ORDER BY COALESCE(last_scanned_at,'') ASC, id ASC LIMIT ?",
+                (cutoff, limit),
+            ).fetchall()
+        return [
+            WatchSource(
+                id=row["id"], site=row["site"], url=row["url"],
+                owner_id=row["owner_id"], created_at=row["created_at"],
+                last_scanned_at=row["last_scanned_at"],
+            )
+            for row in rows
+        ]
+
