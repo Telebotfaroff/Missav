@@ -25,6 +25,7 @@ from missav.core.registry import SiteRegistry
 from missav.core.telegram_backup import TelegramBackupManager
 from missav.sites.neporn.adapter import NepornAdapter
 from missav.sites.oneporn.adapter import OnePornAdapter
+from missav.sites.watchporn.adapter import WatchPornAdapter
 
 log = logging.getLogger(__name__)
 URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
@@ -46,6 +47,7 @@ class MediaBot:
         self.registry = SiteRegistry()
         self.registry.register(NepornAdapter(self.http))
         self.registry.register(OnePornAdapter(self.http))
+        self.registry.register(WatchPornAdapter(self.http))
         self.owner_ids = set(owner_ids)
         self.upload_chat_id = upload_chat_id
         self.download_dir = Path(download_dir)
@@ -112,7 +114,7 @@ class MediaBot:
                 if isinstance(global_settings, dict) and "upload_chat_id" in global_settings:
                     settings["__global__"] = {"upload_chat_id": str(global_settings["upload_chat_id"] or "")}
                 for user_id, value in data.items():
-                    if user_id != "__global__" and isinstance(value, dict) and value.get("search_site", "both") in {"both", "neporn", "1porn"}:
+                    if user_id != "__global__" and isinstance(value, dict) and value.get("search_site", "both") in {"both", "neporn", "1porn", "watchporn"}:
                         settings[str(user_id)] = {"search_site": value.get("search_site", "both")}
                 return settings
         except (OSError, json.JSONDecodeError):
@@ -128,7 +130,7 @@ class MediaBot:
         return self._user_settings.get(str(user_id), {}).get("search_site", "both")
 
     def _set_default_search_site(self, user_id: int, site: str) -> None:
-        if site not in {"both", "neporn", "1porn"}:
+        if site not in {"both", "neporn", "1porn", "watchporn"}:
             raise ValueError("Unsupported search site")
         self._user_settings[str(user_id)] = {"search_site": site}
         self._save_settings()
@@ -142,7 +144,7 @@ class MediaBot:
 
     @staticmethod
     def _site_label(site: str) -> str:
-        return {"both": "Both sites", "neporn": "Neporn", "1porn": "1PORN"}[site]
+        return {"both": "All sites", "neporn": "Neporn", "1porn": "1PORN", "watchporn": "WatchPorn"}[site]
 
     async def _show_command_catalog(self, message, *, edit: bool = False) -> None:
         owner = message.from_user.id in self.owner_ids
@@ -197,7 +199,7 @@ class MediaBot:
                 [InlineKeyboardButton("📥 Downloads help", callback_data="help:downloads")],
             ])
             await message.reply_text(
-                "🎬 **MEDIA BOT**\n\nSearch Neporn and 1PORN, or send a supported "
+                "🎬 **MEDIA BOT**\n\nSearch Neporn, 1PORN and WatchPorn, or send a supported "
                 "media, people, collection, category or listing URL to start downloading.",
                 reply_markup=keyboard,
             )
@@ -507,7 +509,7 @@ class MediaBot:
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
             await message.reply_text(
-                "🌐 **Enabled websites**\n\n• Neporn\n• 1PORN\n\n"
+                "🌐 **Enabled websites**\n\n• Neporn\n• 1PORN\n• WatchPorn\n\n"
                 "Use the ⚙️ Search site settings button to choose your default."
             )
 
@@ -521,7 +523,7 @@ class MediaBot:
                     ("✓ " if site == current else "") + self._site_label(site),
                     callback_data=f"sitepref:{site}",
                 )]
-                for site in ("both", "neporn", "1porn")
+                for site in ("both", "neporn", "1porn", "watchporn")
             ]
             await message.reply_text(
                 f"⚙️ **Default search site**\nCurrent: **{self._site_label(current)}**\n\n"
@@ -568,7 +570,7 @@ class MediaBot:
             if not self._allowed(query.from_user.id):
                 return await query.answer("Access denied.", show_alert=True)
             await query.answer()
-            await query.message.edit_text("🌐 **Enabled websites**\n\n• Neporn\n• 1PORN")
+            await query.message.edit_text("🌐 **Enabled websites**\n\n• Neporn\n• 1PORN\n• WatchPorn")
 
         @self.app.on_callback_query(filters.regex(r"^help:downloads$"))
         async def help_callback(_client, query):
@@ -630,7 +632,7 @@ class MediaBot:
                 return await query.answer("This search selection expired. Send the search again.", show_alert=True)
             if selected == "default":
                 selected = self._default_search_site(query.from_user.id)
-            if selected not in {"both", "neporn", "1porn"}:
+            if selected not in {"both", "neporn", "1porn", "watchporn"}:
                 return await query.answer("Invalid site.", show_alert=True)
             self._pending_searches.pop(token, None)
             await query.answer(f"Searching {self._site_label(selected)}…")
@@ -768,7 +770,7 @@ class MediaBot:
 
     async def _handle_search(self, message, query: str) -> None:
         if not query:
-            return await message.reply_text("Send a search phrase or a Neporn / 1PORN URL.")
+            return await message.reply_text("Send a search phrase or a supported site URL.")
         token = uuid.uuid4().hex[:10]
         self._pending_searches[token] = (message.from_user.id, query)
         default_site = self._default_search_site(message.from_user.id)
@@ -780,6 +782,7 @@ class MediaBot:
             [
                 InlineKeyboardButton("Neporn", callback_data=f"searchsite:{token}:neporn"),
                 InlineKeyboardButton("1PORN", callback_data=f"searchsite:{token}:1porn"),
+                InlineKeyboardButton("WatchPorn", callback_data=f"searchsite:{token}:watchporn"),
             ],
             [InlineKeyboardButton("🔎 Both sites", callback_data=f"searchsite:{token}:both")],
         ]
@@ -789,7 +792,7 @@ class MediaBot:
         )
 
     async def _execute_search(self, status, query: str, selected_site: str) -> None:
-        sites = ("neporn", "1porn") if selected_site == "both" else (selected_site,)
+        sites = tuple(self.registry.list_sites()) if selected_site == "both" else (selected_site,)
         await status.edit_text(
             f"🔎 Searching **{self._site_label(selected_site)}**…"
         )
@@ -825,12 +828,12 @@ class MediaBot:
     async def _handle_url(self, message, url: str) -> None:
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower()
-        site = "neporn" if host == "neporn.com" else "1porn" if host in {"1porn.tv", "www.1porn.tv"} else None
+        site = "neporn" if host == "neporn.com" else "1porn" if host in {"1porn.tv", "www.1porn.tv"} else "watchporn" if host in {"watchporn.to", "www.watchporn.to"} else None
         if not site:
-            return await message.reply_text("❌ Only Neporn and 1PORN links are supported.")
+            return await message.reply_text("❌ This website is not supported.")
         adapter = self.registry.get(site)
         path = parsed.path.lower()
-        is_video = "/video/" in path if site == "neporn" else "/videos/" in path
+        is_video = "/video/" in path if site in {"neporn", "watchporn"} else "/videos/" in path
         if is_video:
             token = uuid.uuid4().hex[:10]
             self._videos[token] = Video(site, url, "Loading…", url)
@@ -857,7 +860,7 @@ class MediaBot:
             next_url = url
             remaining_url = None
             page_number = 0
-            max_pages = 30 if site == "1porn" else 10
+            max_pages = 30 if site in {"1porn", "watchporn"} else 10
             for page_number in range(1, max_pages + 1):
                 if next_url in seen_pages:
                     remaining_url = None
@@ -1483,7 +1486,7 @@ class MediaBot:
                 profiles.setdefault(profile_url, label)
 
             next_url = None
-            if site == "1porn":
+            if site in {"1porn", "watchporn"}:
                 next_url = adapter._next_url(response.text, str(response.url))
             else:
                 soup = BeautifulSoup(response.text, "html.parser")
@@ -1544,7 +1547,7 @@ class MediaBot:
             models = await self._discover_model_profiles(site)
             if not models:
                 return await status.edit_text(
-                    f"❌ No model profiles were discovered from https://{'neporn.com' if site == 'neporn' else '1porn.tv'}/models/."
+                    f"❌ No model profiles were discovered from {self.registry.get(site).base_url}models/."
                 )
             random.shuffle(models)
             await status.edit_text(
