@@ -178,7 +178,7 @@ class FileNextUploader:
         for offset in range(0, len(missing), 20):
             refreshed = await self._json(
                 client,
-                f"/uploads/{quote(upload_id, safe="")}/parts",
+                "/uploads/" + quote(upload_id, safe="") + "/parts",
                 method="POST",
                 body={"part_numbers": missing[offset : offset + 20]},
             )
@@ -214,7 +214,7 @@ class FileNextUploader:
                     if not url:
                         refreshed = await self._json(
                             client,
-                            f"/uploads/{upload_id}/parts",
+                            "/uploads/" + quote(upload_id, safe="") + "/parts",
                             method="POST",
                             body={"part_numbers": [number]},
                         )
@@ -271,7 +271,7 @@ class FileNextUploader:
 
         return await self._json(
             client,
-            f"/uploads/{quote(upload_id, safe="")}/complete",
+            "/uploads/" + quote(upload_id, safe="") + "/complete",
             method="POST",
             timeout=300,
         )
