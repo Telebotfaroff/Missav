@@ -1949,7 +1949,7 @@ class MediaBot:
                     BotCommand("commands", "List all bot commands"),
                     BotCommand("sites", "List available websites"),
                     BotCommand("site", "Set your default search site"),
-                    BotCommand("upload", "Configure the upload channel"),
+                    BotCommand("upload", "Configure Telegram/FileNext/Both delivery"),
                     BotCommand("queue", "View download queue"),
                     BotCommand("watch", "Save a page: /watch URL"),
                     BotCommand("watches", "List saved pages"),
