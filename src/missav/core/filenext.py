@@ -6,9 +6,10 @@ import asyncio
 import inspect
 import logging
 import os
-from urllib.parse import quote
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -202,7 +203,7 @@ class FileNextUploader:
         transferred_lock = asyncio.Lock()
         index_lock = asyncio.Lock()
         next_index = 0
-        first_error: BaseException | None = None
+        first_error: Exception | None = None
 
         async def read_part(number: int) -> bytes:
             offset = (number - 1) * part_size
@@ -275,7 +276,7 @@ class FileNextUploader:
                     next_index += 1
                 try:
                     await upload_part(number)
-                except BaseException as exc:
+                except Exception as exc:
                     first_error = exc
                     return
 
