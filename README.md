@@ -23,6 +23,7 @@ Each site has its own adapter. The bot does not register or query any other webs
 - Persistent SQLite job queue shared by individual and batch downloads.
 - Duplicate protection uses source-scoped IDs/URLs by default. Cross-source deduplication is enabled only when an adapter supplies an explicit shared media identity; the core never guesses identity from titles, filenames or URL patterns.
 - Automatic retries and recovery of interrupted jobs after a bot-process restart.
+- Owner-only global cancellation interrupts an active download or Telegram upload, cancels queued/running jobs, stops model runs and pauses the watch scanner without deleting completed history.
 - Scheduled watchlist scanning for saved Neporn and 1PORN pages; new videos enter the same queue. The scanner first builds a baseline of existing catalog entries so enabling auto mode does not enqueue the entire back-catalog.
 - Scanner runs every 15 minutes, checks up to two pages per saved source per cycle, and persists its pagination cursor.
 - Random model-directory runs for each site: profile order is shuffled, videos are queued one model at a time, and the workflow waits for that model's queued Telegram uploads to reach a terminal state before moving on. Source-scoped duplicate protection remains active.
@@ -73,6 +74,7 @@ python -m missav
 - `/dl1p` — discover model profiles on 1PORN, randomize their order, download every paginated video for one model, wait for its Telegram uploads to finish, then continue to the next model.
 - `/dlne` — the same sequential random-model workflow for Neporn.
 - `/dlstop` — stop the random-model run after the current model finishes.
+- `/cancelall` — immediately cancel the active transfer and every queued/running job, stop random-model runs, and pause automatic scanning. Use `/auto on` to resume scheduled scanning.
 - `/watch URL` — save a supported source listing page for scheduled scanning.
 - `/watches` — list your saved pages.
 - `/unwatch ID` — remove a saved page.
