@@ -179,7 +179,7 @@ class MediaBot:
             await query.answer()
             await query.message.edit_text(
                 "📤 **Set upload channel**\n\nSend the channel ID (for example -1001234567890) "
-                "or public username (@channelname). You can also forward a post from a private channel.\n\n"
+                "or public username (@channelname). You can also forward a text post from a private channel.\n\n"
                 "The bot must be an administrator with post permission. Send /cancel to leave."
             )
 
@@ -935,9 +935,14 @@ class MediaBot:
             me = await self.app.get_me()
             member = await self.app.get_chat_member(chat.id, me.id)
             status = str(getattr(member, "status", "")).lower()
-            if status not in {"administrator", "creator", "chatmemberstatus.administrator", "chatmemberstatus.owner", "chatmemberstatus.creator"}:
+            privileges = getattr(member, "privileges", None)
+            can_post = getattr(member, "can_post_messages", None)
+            if can_post is None and privileges is not None:
+                can_post = getattr(privileges, "can_post_messages", None)
+            if status not in {"administrator", "creator", "chatmemberstatus.administrator", "chatmemberstatus.owner", "chatmemberstatus.creator"} or can_post is False:
                 return await message.reply_text(
-                    "⚠️ The bot is not an administrator in that channel. Add it as an admin with post permission, then try again."
+                    "⚠️ The bot needs channel administrator status and permission to post. "
+                    "Update its channel permissions, then try again."
                 )
             resolved_id = int(chat.id)
             self._set_upload_chat_id(resolved_id)
