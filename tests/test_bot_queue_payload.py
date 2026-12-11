@@ -36,4 +36,5 @@ def test_queued_video_and_quality_payload_round_trip():
     assert restored_video.categories == video.categories
     assert restored_video.metadata == video.metadata
     assert restored_video.content_identity == video.content_identity
+    assert restored_video.qualities == (quality,)
     assert restored_quality == quality
