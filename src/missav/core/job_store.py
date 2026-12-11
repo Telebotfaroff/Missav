@@ -46,6 +46,7 @@ class WatchSource:
     owner_id: int
     created_at: str
     last_scanned_at: str | None
+    cursor_url: str | None = None
 
 
 class JobStore:
@@ -97,7 +98,8 @@ class JobStore:
                     url TEXT NOT NULL UNIQUE,
                     owner_id INTEGER NOT NULL,
                     created_at TEXT NOT NULL,
-                    last_scanned_at TEXT
+                    last_scanned_at TEXT,
+                    cursor_url TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_watch_sources_owner
                     ON watch_sources(owner_id, id);
@@ -297,7 +299,7 @@ class JobStore:
         return WatchSource(
             id=row["id"], site=row["site"], url=row["url"],
             owner_id=row["owner_id"], created_at=row["created_at"],
-            last_scanned_at=row["last_scanned_at"],
+            last_scanned_at=row["last_scanned_at"], cursor_url=row["cursor_url"],
         ), cursor.rowcount == 1
 
     def list_watches(self, *, owner_id: int | None = None, limit: int = 100) -> list[WatchSource]:
@@ -315,7 +317,7 @@ class JobStore:
             WatchSource(
                 id=row["id"], site=row["site"], url=row["url"],
                 owner_id=row["owner_id"], created_at=row["created_at"],
-                last_scanned_at=row["last_scanned_at"],
+                last_scanned_at=row["last_scanned_at"], cursor_url=row["cursor_url"],
             )
             for row in rows
         ]
@@ -330,10 +332,11 @@ class JobStore:
                 )
         return cursor.rowcount == 1
 
-    def mark_watch_scanned(self, watch_id: int) -> None:
+    def mark_watch_scanned(self, watch_id: int, *, cursor_url: str | None = None) -> None:
         with closing(self._connect()) as connection:
             connection.execute(
-                "UPDATE watch_sources SET last_scanned_at=? WHERE id=?", (_now(), watch_id)
+                "UPDATE watch_sources SET last_scanned_at=?, cursor_url=? WHERE id=?",
+                (_now(), cursor_url, watch_id),
             )
 
     def set_automation_enabled(self, enabled: bool) -> None:
@@ -365,7 +368,7 @@ class JobStore:
             WatchSource(
                 id=row["id"], site=row["site"], url=row["url"],
                 owner_id=row["owner_id"], created_at=row["created_at"],
-                last_scanned_at=row["last_scanned_at"],
+                last_scanned_at=row["last_scanned_at"], cursor_url=row["cursor_url"],
             )
             for row in rows
         ]
