@@ -26,7 +26,7 @@ Each site has its own adapter. The bot does not register or query any other webs
 - Scheduled watchlist scanning for saved Neporn and 1PORN pages; new videos enter the same queue. The scanner first builds a baseline of existing catalog entries so enabling auto mode does not enqueue the entire back-catalog.
 - Scanner runs every 15 minutes, checks up to two pages per saved source per cycle, and persists its pagination cursor.
 - Download progress and Telegram upload through WZGram.
-- One shared upload destination for both websites when `UPLOAD_CHAT_ID` is configured.
+- Interactive `/upload` settings and a home-screen button to add, change or remove the shared upload channel; the selection persists in `bot-settings.json` and is included in Telegram state backups.
 - Optional owner allow-list using `OWNER_IDS`.
 - Telegram-channel backup for `jobs.sqlite3` and `bot-settings.json`, with startup restore, 10-minute snapshots, checksum validation, fallback to up to 10 retained backups, and a final graceful-shutdown snapshot.
 
@@ -67,6 +67,7 @@ python -m missav
 - `/start` — bot home screen.
 - `/help` — usage help.
 - `/sites` — enabled sites.
+- `/upload` — add, change or remove the shared upload destination.
 - `/queue` — queued, running, completed and failed jobs.
 - `/watch URL` — save a supported source listing page for scheduled scanning.
 - `/watches` — list your saved pages.
