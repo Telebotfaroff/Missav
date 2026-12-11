@@ -152,6 +152,60 @@ async def prepare_website_thumbnail(
     raise RuntimeError("Website thumbnail exceeds Telegram's 200 KiB limit after compression.")
 
 
+async def prepare_filenext_thumbnail(
+    image_data: bytes,
+    thumbnail_path: str | Path,
+    *,
+    timeout: float = 30.0,
+) -> Path:
+    """Prepare a sharp, high-resolution poster for a FileNext Telegram link card.
+
+    Unlike Telegram's tiny video-upload thumbnail, a photo link card can use a
+    much larger image. Keep up to 1600px on the longest edge and use high JPEG
+    quality so the channel post does not look soft or pixelated.
+    """
+    executable = shutil.which("ffmpeg")
+    if not executable:
+        raise RuntimeError("ffmpeg was not found; cannot prepare the FileNext poster.")
+    if not image_data:
+        raise ValueError("Website poster response was empty.")
+    output = Path(thumbnail_path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    process = await asyncio.create_subprocess_exec(
+        executable,
+        "-hide_banner", "-loglevel", "error", "-y",
+        "-i", "pipe:0",
+        "-frames:v", "1",
+        "-vf", "scale=1600:1600:force_original_aspect_ratio=decrease:force_divisible_by=2",
+        "-q:v", "2",
+        "-qmin", "2",
+        "-qmax", "3",
+        "-f", "image2",
+        str(output),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        _stdout, stderr = await asyncio.wait_for(
+            process.communicate(input=image_data),
+            timeout=timeout,
+        )
+    except TimeoutError:
+        process.kill()
+        await process.communicate()
+        output.unlink(missing_ok=True)
+        raise RuntimeError("FFmpeg timed out while preparing the FileNext poster.") from None
+    if process.returncode != 0 or not output.exists() or output.stat().st_size == 0:
+        detail = stderr.decode("utf-8", errors="replace").strip()
+        output.unlink(missing_ok=True)
+        raise RuntimeError(f"FileNext poster could not be decoded: {detail[:300]}")
+    if output.stat().st_size > 9 * 1024 * 1024:
+        output.unlink(missing_ok=True)
+        raise RuntimeError("FileNext poster exceeds Telegram's 9 MiB photo safety limit.")
+    return output
+
+
 async def generate_video_thumbnail(
     video_path: str | Path,
     thumbnail_path: str | Path,
