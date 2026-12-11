@@ -14,6 +14,7 @@ from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup, Tag
 
+
 from wzgram import Client, filters
 from wzgram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -21,6 +22,7 @@ from missav.core.dedupe import media_identity_key
 from missav.core.http import HttpClient
 from missav.core.job_store import Job, JobStore
 from missav.core.models import SearchPage, Video, VideoQuality
+from missav.core.model_discovery import extract_model_profiles
 from missav.core.registry import SiteRegistry
 from missav.core.telegram_backup import TelegramBackupManager
 from missav.sites.neporn.adapter import NepornAdapter
@@ -1350,34 +1352,16 @@ class MediaBot:
                 continue
             visited.add(page_url)
             response = await adapter.http.get(page_url)
-            soup = BeautifulSoup(response.text, "html.parser")
-            for anchor in soup.select("a[href]"):
-                if not isinstance(anchor, Tag):
-                    continue
-                href = str(anchor.get("href") or "").strip()
-                if not href:
-                    continue
-                absolute = urljoin(str(response.url), href)
-                parsed = urlparse(absolute)
-                expected_host = "neporn.com" if site == "neporn" else "1porn.tv"
-                if parsed.scheme != "https" or parsed.hostname not in (
-                    {expected_host} if site == "neporn" else {"1porn.tv", "www.1porn.tv"}
-                ):
-                    continue
-                match = re.fullmatch(r"/(?:models?|performers?|people)/([^/]+)/?", parsed.path, re.IGNORECASE)
-                if not match:
-                    continue
-                slug = match.group(1).casefold()
-                if slug in {"page", "category", "tag", "search", "popular", "latest"}:
-                    continue
-                profile_url = f"https://{parsed.hostname}{parsed.path}"
-                label = " ".join(anchor.get_text(" ", strip=True).split()) or match.group(1).replace("-", " ").title()
+            for profile_url, label in extract_model_profiles(
+                response.text, str(response.url), site
+            ):
                 profiles.setdefault(profile_url, label)
 
             next_url = None
             if site == "1porn":
                 next_url = adapter._next_url(response.text, str(response.url))
             else:
+                soup = BeautifulSoup(response.text, "html.parser")
                 next_link = soup.select_one(
                     ".pagination.np-pager a[rel='next'], .pagination.np-pager .next a, a[rel~='next']"
                 )
@@ -1389,23 +1373,9 @@ class MediaBot:
         # Some templates expose model links on the home page but not in the directory index.
         if not profiles:
             response = await adapter.http.get(base_url)
-            soup = BeautifulSoup(response.text, "html.parser")
-            for anchor in soup.select("a[href]"):
-                if not isinstance(anchor, Tag):
-                    continue
-                href = str(anchor.get("href") or "")
-                absolute = urljoin(str(response.url), href)
-                parsed = urlparse(absolute)
-                if parsed.scheme != "https":
-                    continue
-                expected_hosts = {"neporn.com"} if site == "neporn" else {"1porn.tv", "www.1porn.tv"}
-                if parsed.hostname not in expected_hosts:
-                    continue
-                match = re.fullmatch(r"/(?:models?|performers?|people)/([^/]+)/?", parsed.path, re.IGNORECASE)
-                if match:
-                    label = " ".join(anchor.get_text(" ", strip=True).split()) or match.group(1).replace("-", " ").title()
-                    profiles.setdefault(f"https://{parsed.hostname}{parsed.path}", label)
-
+            profiles.update(
+                extract_model_profiles(response.text, str(response.url), site)
+            )
         return list(profiles.items())
 
     @staticmethod
