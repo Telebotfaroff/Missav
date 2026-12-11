@@ -1399,10 +1399,10 @@ class MediaBot:
             now = time.monotonic()
             if now - last_update >= 10:
                 await status.edit_text(
-                    f"🎬 **MODEL IN PROGRESS**\\n"
-                    f"👤 {model_name}\\n"
-                    f"⏳ Waiting for Telegram queue\\n"
-                    f"✅ Completed: {completed} · ⏳ Remaining: {len(pending)} · ❌ Failed: {failed}\\n"
+                    f"🎬 **MODEL IN PROGRESS**\n"
+                    f"👤 {model_name}\n"
+                    f"⏳ Waiting for Telegram queue\n"
+                    f"✅ Completed: {completed} · ⏳ Remaining: {len(pending)} · ❌ Failed: {failed}\n"
                     "Use /dlstop to finish this model and stop before the next one."
                 )
                 last_update = now
@@ -1423,8 +1423,8 @@ class MediaBot:
                 )
             random.shuffle(models)
             await status.edit_text(
-                f"🎲 **{site.upper()} MODEL RUN**\\n"
-                f"👥 Discovered: {len(models)} profiles\\n"
+                f"🎲 **{site.upper()} MODEL RUN**\n"
+                f"👥 Discovered: {len(models)} profiles\n"
                 "Order randomized. Each model’s videos will finish uploading before the next model starts."
             )
 
@@ -1438,8 +1438,6 @@ class MediaBot:
                 model_errors = 0
                 page_count = 0
                 while page_url and page_url not in visited_pages and page_count < 100:
-                    if self._model_run_stop.is_set():
-                        break
                     visited_pages.add(page_url)
                     page_count += 1
                     page = await self.registry.get(site).list_page(page_url)
@@ -1475,10 +1473,10 @@ class MediaBot:
                     total_failed += failed
                 total_failed += model_errors
                 await status.edit_text(
-                    f"{'🛑' if self._model_run_stop.is_set() else '✅'} **MODEL FINISHED · {model_index}/{len(models)}**\\n"
-                    f"👤 {model_name}\\n"
-                    f"📚 Pages scanned: {page_count} · Videos found: {len(seen_videos)}\\n"
-                    f"📥 Jobs tracked: {queued_count} · ❌ Model errors: {model_errors}\\n"
+                    f"{'🛑' if self._model_run_stop.is_set() else '✅'} **MODEL FINISHED · {model_index}/{len(models)}**\n"
+                    f"👤 {model_name}\n"
+                    f"📚 Pages scanned: {page_count} · Videos found: {len(seen_videos)}\n"
+                    f"📥 Jobs tracked: {queued_count} · ❌ Model errors: {model_errors}\n"
                     f"📊 Completed uploads: {total_videos} · Total errors: {total_failed}"
                 )
                 if self._model_run_stop.is_set():
@@ -1486,10 +1484,10 @@ class MediaBot:
 
             ending = "Stopped after current model." if self._model_run_stop.is_set() else "All discovered models processed."
             await status.edit_text(
-                f"🏁 **{site.upper()} RANDOM-MODEL RUN FINISHED**\\n"
-                f"👥 Models processed: {total_models}/{len(models)}\\n"
-                f"✅ Completed uploads: {total_videos}\\n"
-                f"❌ Failed or skipped: {total_failed}\\n"
+                f"🏁 **{site.upper()} RANDOM-MODEL RUN FINISHED**\n"
+                f"👥 Models processed: {total_models}/{len(models)}\n"
+                f"✅ Completed uploads: {total_videos}\n"
+                f"❌ Failed or skipped: {total_failed}\n"
                 f"ℹ️ {ending}"
             )
         except asyncio.CancelledError:
