@@ -14,7 +14,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-
 ACTIVE_STATUSES = ("queued", "running")
 VALID_STATUSES = frozenset({"queued", "running", "completed", "failed", "cancelled"})
 
