@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from pathlib import Path
 from urllib.parse import urlencode, urljoin, urlparse
@@ -293,7 +294,7 @@ class WatchPornAdapter(SiteAdapter):
                 label,
                 media_url,
                 headers={
-                    "User-Agent": "Mozilla/5.0",
+                    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
                     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                     "Referer": final_url,
                     "Accept-Encoding": "identity",
@@ -313,12 +314,20 @@ class WatchPornAdapter(SiteAdapter):
         if video.site != self.site_id or quality not in video.qualities:
             raise ValueError("Selected quality must belong to a WatchPorn video")
         _media_url(quality.url, video.url)
-        # Match BEGG's proven WatchPorn strategy: try up to 16 parallel
-        # byte ranges with the same browser UA. If the CDN rejects the probe,
-        # StreamingDownloader automatically falls back to a normal GET.
-        result = await StreamingDownloader(
-            self.http, workers=16, range_chunk_size=1024 * 1024
-        ).download(quality, destination, progress=progress, max_bytes=max_bytes)
+        # WatchPorn's CDN rate-limits aggressive range fan-out. Start with
+        # only three connections and larger ranges; if any range is rejected
+        # (including HTTP 429), wait briefly and retry as one normal GET.
+        try:
+            result = await StreamingDownloader(
+                self.http, workers=3, range_chunk_size=4 * 1024 * 1024,
+                retries=1,
+            ).download(quality, destination, progress=progress, max_bytes=max_bytes)
+        except OSError:
+            await asyncio.sleep(5)
+            result = await StreamingDownloader(
+                self.http, workers=1, range_chunk_size=4 * 1024 * 1024,
+                retries=0,
+            ).download(quality, destination, progress=progress, max_bytes=max_bytes)
         with result.path.open("rb") as downloaded:
             header = downloaded.read(12)
         if len(header) < 8 or header[4:8] != b"ftyp":
