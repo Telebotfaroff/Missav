@@ -64,6 +64,8 @@ class MediaBot:
         self._pending_batch_counts: dict[int, str] = {}
         self._pending_searches: dict[str, tuple[int, str]] = {}
         self.job_store = JobStore(self.download_dir / "jobs.sqlite3")
+        self._telegram_notification_lock = asyncio.Lock()
+        self._telegram_notification_last = 0.0
         self._queue_wakeup = asyncio.Event()
         self._queue_claim_lock = asyncio.Lock()
         self._batch_runs: dict[str, dict] = {}
@@ -107,6 +109,17 @@ class MediaBot:
 
     def _allowed(self, user_id: int) -> bool:
         return not self.owner_ids or user_id in self.owner_ids
+
+    async def _edit_telegram_status(self, message, text: str, **kwargs):
+        """Serialize status edits and leave a small gap between Telegram notifications."""
+        async with self._telegram_notification_lock:
+            elapsed = time.monotonic() - self._telegram_notification_last
+            delay = max(0.0, float(os.getenv("TELEGRAM_NOTIFICATION_DELAY", "1.2")))
+            if elapsed < delay:
+                await asyncio.sleep(delay - elapsed)
+            result = await message.edit_text(text, **kwargs)
+            self._telegram_notification_last = time.monotonic()
+            return result
 
     def _load_user_settings(self) -> dict[str, dict[str, str]]:
         try:
@@ -938,7 +951,7 @@ class MediaBot:
 
     async def _execute_search(self, status, query: str, selected_site: str) -> None:
         sites = tuple(self.registry.list_sites()) if selected_site == "both" else (selected_site,)
-        await status.edit_text(
+        await self._edit_telegram_status(status, 
             f"🔎 Searching **{self._site_label(selected_site)}**…"
         )
 
@@ -952,7 +965,7 @@ class MediaBot:
         pages = await asyncio.gather(*(one(site) for site in sites))
         videos = [video for page in pages if page for video in page.items]
         if not videos:
-            return await status.edit_text(
+            return await self._edit_telegram_status(status, 
                 f"No results found on {self._site_label(selected_site)}, or the site is temporarily unavailable."
             )
         buttons = []
@@ -963,7 +976,7 @@ class MediaBot:
                 f"{video.site.upper()} · {video.title[:48]}",
                 callback_data=f"video:{token}",
             )])
-        await status.edit_text(
+        await self._edit_telegram_status(status, 
             f"🔎 **Results for:** {query}\n"
             f"🌐 Searched: {self._site_label(selected_site)}\n"
             f"Found {len(videos)} result(s). Choose a video:",
@@ -1021,12 +1034,12 @@ class MediaBot:
                     break
                 next_url = page.next_url
                 remaining_url = next_url
-                await status.edit_text(
+                await self._edit_telegram_status(status, 
                     f"🔍 Scanning {site} {listing_type} · page {page_number}/{max_pages}\n"
                     f"Videos discovered: {len(collected)}"
                 )
             if not collected:
-                return await status.edit_text(
+                return await self._edit_telegram_status(status, 
                     "No video entries found. The page layout may need a site-specific parser."
                 )
             page = SearchPage(
@@ -1059,7 +1072,7 @@ class MediaBot:
                     callback_data=f"video:{video_token}",
                 )])
             suffix = "\nMore pages remain; send the next-page URL to continue." if page.has_next else ""
-            await status.edit_text(
+            await self._edit_telegram_status(status, 
                 f"📚 **{listing_type.title()} scan complete**\nSite: {site}\n"
                 f"Pages scanned: {page_number}\nVideos found: {len(page.items)}"
                 f"{suffix}\nChoose how many videos to download, or open an individual video:",
@@ -1067,7 +1080,7 @@ class MediaBot:
             )
         except Exception as exc:
             log.exception("URL listing failed")
-            await status.edit_text(f"❌ Could not scan this page: {exc}")
+            await self._edit_telegram_status(status, f"❌ Could not scan this page: {exc}")
 
     async def _run_batch(
         self,
@@ -1138,7 +1151,7 @@ class MediaBot:
                     "duplicates": duplicates,
                     "queue_errors": failed,
                 }
-            await status.edit_text(
+            await self._edit_telegram_status(status, 
                 f"📦 **BULK QUEUE READY**\n━━━━━━━━━━━━━━━━━━\n"
                 f"➕ Queued: {added}/{len(page.items)}\n"
                 f"♻️ Skipped duplicates: {duplicates}\n"
@@ -1520,7 +1533,7 @@ class MediaBot:
                 + (f"\n🎬 Next: {batch['current']}" if batch.get("current") else "")
             )
         try:
-            await batch["status"].edit_text(text, disable_web_page_preview=True)
+            await self._edit_telegram_status(batch["status"], text, disable_web_page_preview=True)
         except Exception as exc:
             log.debug("Bulk progress edit skipped: %s", exc)
         if finished >= total:
@@ -1574,13 +1587,13 @@ class MediaBot:
             # callbacks cannot overwrite a newer combined upload state.
             async with status_edit_lock:
                 elapsed = time.monotonic() - last_edit
-                if elapsed < 4.0:
+                if elapsed < 6.0:
                     if not force:
                         return
-                    await asyncio.sleep(4.0 - elapsed)
+                    await asyncio.sleep(6.0 - elapsed)
                 rendered = text() if callable(text) else text
                 try:
-                    await status.edit_text(rendered, disable_web_page_preview=True)
+                    await self._edit_telegram_status(status, rendered, disable_web_page_preview=True)
                     last_edit = time.monotonic()
                 except Exception as exc:  # noqa: BLE001
                     if type(exc).__name__ == "FloodWait":
@@ -1598,7 +1611,7 @@ class MediaBot:
                             await asyncio.sleep(wait_seconds + 0.25)
                             try:
                                 rendered = text() if callable(text) else rendered
-                                await status.edit_text(rendered, disable_web_page_preview=True)
+                                await self._edit_telegram_status(status, rendered, disable_web_page_preview=True)
                                 last_edit = time.monotonic()
                                 return
                             except Exception as retry_exc:  # noqa: BLE001
@@ -1939,7 +1952,7 @@ class MediaBot:
     async def _edit_model_status(self, status, text: str) -> bool:
         """Treat Telegram's unchanged-message response as a harmless no-op."""
         try:
-            await status.edit_text(text)
+            await self._edit_telegram_status(status, text)
             return True
         except Exception as exc:
             if type(exc).__name__ == "MessageNotModified":
