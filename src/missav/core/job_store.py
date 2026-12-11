@@ -7,8 +7,8 @@ transaction and does not hold a connection open between calls.
 from __future__ import annotations
 
 import json
-from contextlib import closing
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
