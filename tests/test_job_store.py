@@ -189,7 +189,7 @@ def test_migration_clears_legacy_catalogue_keys_without_changing_jobs(tmp_path):
         ).fetchone()
 
     assert row == (None, "completed", "source-a:old")
-    new_job, created = store.enqueue(
+    _new_job, created = store.enqueue(
         kind="download",
         source="https://source-b.example/media/new",
         dedupe_key="source-b:new",
