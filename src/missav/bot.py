@@ -307,7 +307,10 @@ class MediaBot:
         @self.app.on_message(filters.private & filters.command(["cancel", "cancelall"]))
         async def cancel_all_handler(_client, message):
             if not self.owner_ids or message.from_user.id not in self.owner_ids:
-                return await message.reply_text("⛔ /cancelall is restricted to configured bot owners. Set OWNER_IDS first.")
+                return await message.reply_text("⛔ /cancel is restricted to configured bot owners. Set OWNER_IDS first.")
+            self._pending_filenext_key.discard(message.from_user.id)
+            self._pending_filenext_channel.discard(message.from_user.id)
+            self._pending_upload_channel.discard(message.from_user.id)
 
             # Stop producers first so they cannot enqueue more jobs during cancellation.
             await asyncio.to_thread(self.job_store.set_automation_enabled, False)
@@ -412,7 +415,7 @@ class MediaBot:
             self._pending_filenext_key.add(query.from_user.id)
             await query.answer()
             await query.message.edit_text(
-                "🔑 **Set FileNext API key**\\n\\n"
+                "🔑 **Set FileNext API key**\n\n"
                 "Send your API key in your next private message. The bot will save it in its "
                 "private settings backup, hide it from status messages, and attempt to delete "
                 "the message containing the key. Use /cancel to abort.",
@@ -1234,16 +1237,16 @@ class MediaBot:
         try:
             self._set_filenext_api_key(api_key)
             self._pending_filenext_key.discard(user_id)
-            try:
-                await message.delete()
-            except Exception:
-                log.debug("Could not delete the private message containing the FileNext key.")
             await message.reply_text(
-                "✅ **FileNext API key saved.**\\n"
+                "✅ **FileNext API key saved.**\n"
                 "The key is hidden in settings and included in configured Telegram state backups. "
                 "You can now select FileNext or Both in /upload."
             )
             await self._show_upload_settings(message)
+            try:
+                await message.delete()
+            except Exception:
+                log.debug("Could not delete the private message containing the FileNext key.")
         except Exception:
             self._pending_filenext_key.discard(user_id)
             log.exception("Could not save FileNext API key")
