@@ -111,3 +111,29 @@ async def test_failed_parallel_download_removes_partial_file(tmp_path: Path):
 
     assert not target.exists()
     assert not target.with_name(target.name + ".part").exists()
+
+@pytest.mark.asyncio
+async def test_range_probe_http_error_falls_back_to_sequential(tmp_path: Path):
+    body = b"browser-get-fallback"
+
+    class ProbeDeniedHttp(RangeHttp):
+        @asynccontextmanager
+        async def stream(self, url: str, **kwargs):
+            headers = kwargs.get("headers") or {}
+            if headers.get("Range") == "bytes=0-0":
+                raise OSError("simulated HTTP 403 on range probe")
+            async with super().stream(url, **kwargs) as response:
+                yield response
+
+    http = ProbeDeniedHttp(body)
+    result = await StreamingDownloader(
+        http, workers=16, range_chunk_size=4
+    ).download(
+        VideoQuality("720p", "https://watchporn.to/get_file/video.mp4"),
+        tmp_path / "probe-denied.mp4",
+    )
+
+    assert result.path.read_bytes() == body
+    assert result.parallel is False
+    assert result.workers == 1
+    assert len(http.requests) == 1
