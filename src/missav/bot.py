@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import re
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
+
+from bs4 import BeautifulSoup, Tag
 
 from wzgram import Client, filters
 from wzgram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -59,6 +62,8 @@ class MediaBot:
         self._queue_worker_task: asyncio.Task | None = None
         self._scanner_task: asyncio.Task | None = None
         self._backup_task: asyncio.Task | None = None
+        self._model_run_task: asyncio.Task | None = None
+        self._model_run_stop = asyncio.Event()
         self._settings_path = self.download_dir / "bot-settings.json"
         self._user_settings = self._load_user_settings()
         if "__global__" in self._user_settings:
@@ -157,6 +162,37 @@ class MediaBot:
                 "media, people, collection, category or listing URL to start downloading.",
                 reply_markup=keyboard,
             )
+
+        @self.app.on_message(filters.private & filters.command(["dl1p", "dlne"]))
+        async def random_model_command(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+            if self.upload_chat_id is None:
+                return await message.reply_text("⚙️ Configure the Telegram upload channel first with /upload.")
+            if self._model_run_task and not self._model_run_task.done():
+                return await message.reply_text("⚠️ A random-model run is already active. Use /dlstop to stop after the current model.")
+            command = (message.text or "").split()[0].split("@", 1)[0].lower()
+            site = "1porn" if command == "/dl1p" else "neporn"
+            self._model_run_stop.clear()
+            self._model_run_task = asyncio.create_task(
+                self._run_random_models(message, site),
+                name=f"missav-random-models-{site}",
+            )
+            await message.reply_text(
+                f"🎲 **{site.upper()} random-model run started**\n"
+                "I’ll randomize the discovered model list, queue every video from one model, "
+                "wait for that model’s queued uploads to finish, then move to the next model.\n"
+                "Use /dlstop to stop after the current model."
+            )
+
+        @self.app.on_message(filters.private & filters.command("dlstop"))
+        async def random_model_stop_command(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+            if not self._model_run_task or self._model_run_task.done():
+                return await message.reply_text("No random-model run is active.")
+            self._model_run_stop.set()
+            await message.reply_text("🛑 Stop requested. The current model will finish its queued videos; no next model will be started.")
 
         @self.app.on_message(filters.private & filters.command("upload"))
         async def upload_settings_command(_client, message):
@@ -454,7 +490,7 @@ class MediaBot:
                 "• Use /queue to monitor queued, active, completed and failed jobs."
             )
 
-        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "sites", "site", "upload", "cancel", "queue", "watch", "watches", "unwatch", "auto"]))
+        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "sites", "site", "upload", "cancel", "queue", "watch", "watches", "unwatch", "auto", "dl1p", "dlne", "dlstop"]))
         async def text_handler(_client, message):
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
@@ -1297,6 +1333,202 @@ class MediaBot:
         finally:
             target.unlink(missing_ok=True)
             thumbnail_path.unlink(missing_ok=True)
+
+    async def _discover_model_profiles(self, site: str) -> list[tuple[str, str]]:
+        adapter = self.registry.get(site)
+        base_url = adapter.base_url.rstrip("/") + "/"
+        directory_url = urljoin(base_url, "models/")
+        candidates = [directory_url]
+        profiles: dict[str, str] = {}
+        visited: set[str] = set()
+
+        for _ in range(40):
+            if not candidates:
+                break
+            page_url = candidates.pop(0)
+            if page_url in visited:
+                continue
+            visited.add(page_url)
+            response = await adapter.http.get(page_url)
+            soup = BeautifulSoup(response.text, "html.parser")
+            for anchor in soup.select("a[href]"):
+                if not isinstance(anchor, Tag):
+                    continue
+                href = str(anchor.get("href") or "").strip()
+                if not href:
+                    continue
+                absolute = urljoin(str(response.url), href)
+                parsed = urlparse(absolute)
+                expected_host = "neporn.com" if site == "neporn" else "1porn.tv"
+                if parsed.scheme != "https" or parsed.hostname not in (
+                    {expected_host} if site == "neporn" else {"1porn.tv", "www.1porn.tv"}
+                ):
+                    continue
+                match = re.fullmatch(r"/(?:models?|performers?|people)/([^/]+)/?", parsed.path, re.IGNORECASE)
+                if not match:
+                    continue
+                slug = match.group(1).casefold()
+                if slug in {"page", "category", "tag", "search", "popular", "latest"}:
+                    continue
+                profile_url = f"https://{parsed.hostname}{parsed.path}"
+                label = " ".join(anchor.get_text(" ", strip=True).split()) or match.group(1).replace("-", " ").title()
+                profiles.setdefault(profile_url, label)
+
+            next_url = None
+            if site == "1porn":
+                next_url = adapter._next_url(response.text, str(response.url))
+            else:
+                next_link = soup.select_one(
+                    ".pagination.np-pager a[rel='next'], .pagination.np-pager .next a, a[rel~='next']"
+                )
+                if isinstance(next_link, Tag) and next_link.get("href"):
+                    next_url = urljoin(str(response.url), str(next_link["href"]))
+            if next_url and next_url not in visited:
+                candidates.append(next_url)
+
+        # Some templates expose model links on the home page but not in the directory index.
+        if not profiles:
+            response = await adapter.http.get(base_url)
+            soup = BeautifulSoup(response.text, "html.parser")
+            for anchor in soup.select("a[href]"):
+                if not isinstance(anchor, Tag):
+                    continue
+                href = str(anchor.get("href") or "")
+                absolute = urljoin(str(response.url), href)
+                parsed = urlparse(absolute)
+                if parsed.scheme != "https":
+                    continue
+                expected_hosts = {"neporn.com"} if site == "neporn" else {"1porn.tv", "www.1porn.tv"}
+                if parsed.hostname not in expected_hosts:
+                    continue
+                match = re.fullmatch(r"/(?:models?|performers?|people)/([^/]+)/?", parsed.path, re.IGNORECASE)
+                if match:
+                    label = " ".join(anchor.get_text(" ", strip=True).split()) or match.group(1).replace("-", " ").title()
+                    profiles.setdefault(f"https://{parsed.hostname}{parsed.path}", label)
+
+        return list(profiles.items())
+
+    @staticmethod
+    def _quality_rank(quality: VideoQuality) -> int:
+        match = re.search(r"(\\d{3,4})\\s*p", quality.label, re.IGNORECASE)
+        return int(match.group(1)) if match else 0
+
+    async def _wait_for_model_jobs(self, job_ids: set[int], status, model_name: str) -> tuple[int, int]:
+        completed = failed = 0
+        pending = set(job_ids)
+        last_update = 0.0
+        while pending:
+            for job_id in tuple(pending):
+                job = await asyncio.to_thread(self.job_store.get, job_id)
+                if job is None or job.status in {"completed", "failed", "cancelled"}:
+                    pending.discard(job_id)
+                    if job and job.status == "completed":
+                        completed += 1
+                    elif job:
+                        failed += 1
+            now = time.monotonic()
+            if now - last_update >= 10:
+                await status.edit_text(
+                    f"🎬 **MODEL IN PROGRESS**\\n"
+                    f"👤 {model_name}\\n"
+                    f"⏳ Waiting for Telegram queue\\n"
+                    f"✅ Completed: {completed} · ⏳ Remaining: {len(pending)} · ❌ Failed: {failed}\\n"
+                    "Use /dlstop to finish this model and stop before the next one."
+                )
+                last_update = now
+            if pending:
+                await asyncio.sleep(2)
+        return completed, failed
+
+    async def _run_random_models(self, message, site: str) -> None:
+        status = await message.reply_text(f"🔎 Discovering {site.upper()} model profiles…")
+        total_models = total_videos = total_failed = 0
+        try:
+            if self.upload_chat_id is None:
+                return await status.edit_text("⚙️ Upload channel is not configured. Use /upload first.")
+            models = await self._discover_model_profiles(site)
+            if not models:
+                return await status.edit_text(
+                    f"❌ No model profiles were discovered from https://{'neporn.com' if site == 'neporn' else '1porn.tv'}/models/."
+                )
+            random.shuffle(models)
+            await status.edit_text(
+                f"🎲 **{site.upper()} MODEL RUN**\\n"
+                f"👥 Discovered: {len(models)} profiles\\n"
+                "Order randomized. Each model’s videos will finish uploading before the next model starts."
+            )
+
+            for model_index, (model_url, model_name) in enumerate(models, 1):
+                if self._model_run_stop.is_set():
+                    break
+                page_url = model_url
+                visited_pages: set[str] = set()
+                seen_videos: set[str] = set()
+                model_job_ids: set[int] = set()
+                model_errors = 0
+                page_count = 0
+                while page_url and page_url not in visited_pages and page_count < 100:
+                    if self._model_run_stop.is_set():
+                        break
+                    visited_pages.add(page_url)
+                    page_count += 1
+                    page = await self.registry.get(site).list_page(page_url)
+                    for card in page.items:
+                        identity = card.video_id or card.url
+                        if identity in seen_videos:
+                            continue
+                        seen_videos.add(identity)
+                        try:
+                            detail = await self.registry.get(site).get_video(card.url)
+                            if not detail.qualities:
+                                model_errors += 1
+                                continue
+                            quality = max(detail.qualities, key=self._quality_rank)
+                            job, _created = await self._enqueue_job(
+                                detail,
+                                quality,
+                                chat_id=message.chat.id,
+                            )
+                            model_job_ids.add(job.id)
+                        except Exception:
+                            model_errors += 1
+                            log.exception("Random model run could not queue %s", card.url)
+                    page_url = page.next_url
+
+                total_models += 1
+                queued_count = len(model_job_ids)
+                if model_job_ids:
+                    completed, failed = await self._wait_for_model_jobs(
+                        model_job_ids, status, model_name
+                    )
+                    total_videos += completed
+                    total_failed += failed
+                total_failed += model_errors
+                await status.edit_text(
+                    f"{'🛑' if self._model_run_stop.is_set() else '✅'} **MODEL FINISHED · {model_index}/{len(models)}**\\n"
+                    f"👤 {model_name}\\n"
+                    f"📚 Pages scanned: {page_count} · Videos found: {len(seen_videos)}\\n"
+                    f"📥 Jobs tracked: {queued_count} · ❌ Model errors: {model_errors}\\n"
+                    f"📊 Completed uploads: {total_videos} · Total errors: {total_failed}"
+                )
+                if self._model_run_stop.is_set():
+                    break
+
+            ending = "Stopped after current model." if self._model_run_stop.is_set() else "All discovered models processed."
+            await status.edit_text(
+                f"🏁 **{site.upper()} RANDOM-MODEL RUN FINISHED**\\n"
+                f"👥 Models processed: {total_models}/{len(models)}\\n"
+                f"✅ Completed uploads: {total_videos}\\n"
+                f"❌ Failed or skipped: {total_failed}\\n"
+                f"ℹ️ {ending}"
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.exception("Random model run failed for %s", site)
+            await status.edit_text(f"❌ Random-model run failed: {type(exc).__name__}: {str(exc)[:350]}")
+        finally:
+            self._model_run_stop.clear()
 
     async def _auto_scanner_loop(self) -> None:
         interval_seconds = 15 * 60
