@@ -30,7 +30,7 @@ async def main() -> None:
         video = await adapter.get_video(first.url)
         print(f"Detail title: {video.title}")
         print(f"Quality options: {len(video.qualities)}")
-        print(f"Models: {len(video.models)} · Categories: {len(video.categories)}")
+        print(f"People: {len(video.people)} · Categories: {len(video.categories)}")
 
         if not video.video_id:
             raise RuntimeError("Video detail page did not produce a video ID")
