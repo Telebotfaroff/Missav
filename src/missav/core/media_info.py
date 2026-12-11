@@ -4,19 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shutil
+
+import imageio_ffmpeg
 from pathlib import Path
 from typing import Any
+
+
+def _ffmpeg_executable() -> str:
+    """Prefer a system FFmpeg; fall back to the binary bundled in imageio-ffmpeg."""
+    return shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
 
 
 async def probe_video(path: str | Path, *, timeout: float = 30.0) -> dict[str, Any]:
     """Return duration, dimensions, codecs, bitrate and file size for a video."""
     executable = shutil.which("ffprobe")
-    if not executable:
-        raise RuntimeError(
-            "ffprobe was not found. Install FFmpeg (which includes ffprobe) and restart the bot."
-        )
     target = Path(path)
+    if not executable:
+        return await _probe_video_with_ffmpeg(target, timeout=timeout)
     process = await asyncio.create_subprocess_exec(
         executable,
         "-v", "error",
@@ -62,17 +68,54 @@ async def probe_video(path: str | Path, *, timeout: float = 30.0) -> dict[str, A
 
 
 
+async def _probe_video_with_ffmpeg(
+    target: Path,
+    *,
+    timeout: float,
+) -> dict[str, Any]:
+    """Extract metadata when a separate ffprobe binary is unavailable."""
+    process = await asyncio.create_subprocess_exec(
+        _ffmpeg_executable(),
+        "-hide_banner", "-i", str(target),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        _stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+    except TimeoutError:
+        process.kill()
+        await process.communicate()
+        raise RuntimeError("FFmpeg timed out while reading video metadata.") from None
+    detail = stderr.decode("utf-8", errors="replace")
+    duration_match = re.search(r"Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)", detail)
+    video_match = re.search(
+        r"Video:\\s*([^,\\s]+).*?,\\s*(\\d{2,5})x(\\d{2,5})(?:[,\\s]|$)",
+        detail,
+    )
+    if not duration_match or not video_match:
+        raise RuntimeError(f"FFmpeg could not extract video metadata: {detail[-500:]}")
+    hours, minutes, seconds = duration_match.groups()
+    duration = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    bitrate_match = re.search(r"bitrate:\\s*(\\d+)\\s*kb/s", detail)
+    return {
+        "duration_seconds": round(duration),
+        "width": int(video_match.group(2)),
+        "height": int(video_match.group(3)),
+        "size_bytes": target.stat().st_size,
+        "bit_rate": int(bitrate_match.group(1)) * 1000 if bitrate_match else 0,
+        "video_codec": video_match.group(1),
+        "frame_rate": None,
+        "format_name": None,
+    }
+
+
 async def prepare_streamable_mp4(
     path: str | Path,
     *,
     timeout: float = 180.0,
 ) -> Path:
     """Remux an MP4 with its index at the front for progressive Telegram playback."""
-    executable = shutil.which("ffmpeg")
-    if not executable:
-        raise RuntimeError(
-            "ffmpeg was not found. Install FFmpeg and restart the bot to prepare streamable videos."
-        )
+    executable = _ffmpeg_executable()
     target = Path(path)
     temporary = target.with_name(f"{target.stem}.faststart.tmp.mp4")
     process = await asyncio.create_subprocess_exec(
@@ -111,8 +154,6 @@ async def prepare_website_thumbnail(
 ) -> Path:
     """Normalize a website post image into a Telegram-compatible JPEG thumbnail."""
     executable = shutil.which("ffmpeg")
-    if not executable:
-        raise RuntimeError("ffmpeg was not found; cannot normalize the website thumbnail.")
     if not image_data:
         raise ValueError("Website thumbnail response was empty.")
     output = Path(thumbnail_path)
@@ -165,8 +206,6 @@ async def prepare_filenext_thumbnail(
     quality so the channel post does not look soft or pixelated.
     """
     executable = shutil.which("ffmpeg")
-    if not executable:
-        raise RuntimeError("ffmpeg was not found; cannot prepare the FileNext poster.")
     if not image_data:
         raise ValueError("Website poster response was empty.")
     output = Path(thumbnail_path)
@@ -214,8 +253,6 @@ async def generate_video_thumbnail(
 ) -> Path:
     """Create a Telegram-compatible JPEG thumbnail (max 320px, under 200 KiB)."""
     executable = shutil.which("ffmpeg")
-    if not executable:
-        raise RuntimeError("ffmpeg was not found; cannot generate a Telegram video thumbnail.")
     source = Path(video_path)
     output = Path(thumbnail_path)
     output.parent.mkdir(parents=True, exist_ok=True)
