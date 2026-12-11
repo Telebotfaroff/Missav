@@ -375,15 +375,30 @@ class JobStore:
             ).fetchone()
         return bool(row and row["value"] == "1")
 
-    def due_watches(self, *, interval_seconds: int, limit: int = 50) -> list[WatchSource]:
+    def due_watches(
+        self,
+        *,
+        interval_seconds: int,
+        baseline_interval_seconds: int = 60,
+        limit: int = 50,
+    ) -> list[WatchSource]:
         from datetime import timedelta
 
-        cutoff = (datetime.now(UTC) - timedelta(seconds=interval_seconds)).isoformat(timespec="seconds")
+        now = datetime.now(UTC)
+        cutoff = (now - timedelta(seconds=interval_seconds)).isoformat(timespec="seconds")
+        baseline_cutoff = (
+            now - timedelta(seconds=baseline_interval_seconds)
+        ).isoformat(timespec="seconds")
         with closing(self._connect()) as connection:
             rows = connection.execute(
-                "SELECT * FROM watch_sources WHERE last_scanned_at IS NULL OR last_scanned_at<=? "
-                "ORDER BY COALESCE(last_scanned_at,'') ASC, id ASC LIMIT ?",
-                (cutoff, limit),
+                """
+                SELECT * FROM watch_sources
+                WHERE last_scanned_at IS NULL
+                   OR (baseline_complete=0 AND last_scanned_at<=?)
+                   OR (baseline_complete=1 AND last_scanned_at<=?)
+                ORDER BY COALESCE(last_scanned_at,'') ASC, id ASC LIMIT ?
+                """,
+                (baseline_cutoff, cutoff, limit),
             ).fetchall()
         return [
             WatchSource(
