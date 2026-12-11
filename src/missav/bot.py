@@ -60,6 +60,8 @@ class MediaBot:
         self._queue_wakeup = asyncio.Event()
         self._scanner_wakeup = asyncio.Event()
         self._queue_worker_task: asyncio.Task | None = None
+        self._active_job_id: int | None = None
+        self._cancel_current_job = False
         self._scanner_task: asyncio.Task | None = None
         self._backup_task: asyncio.Task | None = None
         self._model_run_task: asyncio.Task | None = None
@@ -193,6 +195,49 @@ class MediaBot:
                 return await message.reply_text("No random-model run is active.")
             self._model_run_stop.set()
             await message.reply_text("🛑 Stop requested. The current model will finish its queued videos; no next model will be started.")
+
+        @self.app.on_message(filters.private & filters.command("cancelall"))
+        async def cancel_all_handler(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+
+            # Stop producers first so they cannot enqueue more jobs during cancellation.
+            await asyncio.to_thread(self.job_store.set_automation_enabled, False)
+            if self._model_run_task and not self._model_run_task.done():
+                self._model_run_task.cancel()
+                try:
+                    await self._model_run_task
+                except asyncio.CancelledError:
+                    pass
+            if self._scanner_task and not self._scanner_task.done():
+                self._scanner_task.cancel()
+                try:
+                    await self._scanner_task
+                except asyncio.CancelledError:
+                    pass
+                self._scanner_task = asyncio.create_task(
+                    self._auto_scanner_loop(),
+                    name="missav-auto-scanner",
+                )
+
+            cancelled = await asyncio.to_thread(self.job_store.cancel_active_jobs)
+            active_id = self._active_job_id
+            if active_id is not None and self._queue_worker_task and not self._queue_worker_task.done():
+                self._cancel_current_job = True
+                self._queue_worker_task.cancel()
+                # Let the queue worker handle cancellation, clean temporary files,
+                # and continue waiting for new jobs rather than killing the worker.
+                await asyncio.sleep(0)
+
+            self._queue_wakeup.set()
+            await message.reply_text(
+                "🛑 **GLOBAL DOWNLOAD CANCELLATION**\n"
+                f"🚫 Queue jobs cancelled: {cancelled}\n"
+                f"⚙️ Active transfer: {'interrupted' if active_id is not None else 'none'}\n"
+                "🤖 Random-model run stopped.\n"
+                "⏸ Automatic scanning paused.\n\n"
+                "Completed uploads and history were kept. Use /auto on to resume automatic scanning."
+            )
 
         @self.app.on_message(filters.private & filters.command("upload"))
         async def upload_settings_command(_client, message):
@@ -1069,6 +1114,7 @@ class MediaBot:
                     pass
                 continue
 
+            self._active_job_id = job.id
             try:
                 video, quality = self._restore_job_media(job.payload)
                 status = await self.app.send_message(
@@ -1084,13 +1130,26 @@ class MediaBot:
                     self.job_store.set_status, job.id, "completed"
                 )
                 log.info("Queue job %s completed: %s", job.id, video.url)
+                self._active_job_id = None
             except asyncio.CancelledError:
+                if self._cancel_current_job:
+                    await asyncio.to_thread(
+                        self.job_store.set_status,
+                        job.id,
+                        "cancelled",
+                        error="Cancelled by /cancelall",
+                    )
+                    self._active_job_id = None
+                    self._cancel_current_job = False
+                    log.info("Queue job %s cancelled by global command", job.id)
+                    continue
                 await asyncio.to_thread(
                     self.job_store.set_status,
                     job.id,
                     "queued",
                     error="Worker stopped; job will resume after restart",
                 )
+                self._active_job_id = None
                 raise
             except Exception as exc:
                 log.exception("Queue job %s failed", job.id)
@@ -1111,6 +1170,7 @@ class MediaBot:
                         "failed",
                         error=f"{type(exc).__name__}: {str(exc)[:400]}",
                     )
+                self._active_job_id = None
 
     async def _download_and_upload(self, message, video: Video, quality, *, reply: bool = True) -> None:
         if self.upload_chat_id is None:
