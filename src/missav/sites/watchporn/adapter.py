@@ -42,6 +42,21 @@ def _quality_label(url: str, context: str = "") -> str:
     return f"{match.group(1)}p" if match else "Original"
 
 
+def _player_urls(html: str) -> tuple[str | None, str | None]:
+    """Read the exact player fields used by WatchPorn's page bootstrap."""
+    def value(key: str) -> str | None:
+        match = re.search(
+            rf"""\\b{re.escape(key)}\\s*:\\s*['"]([^'"]+)""",
+            html,
+            re.IGNORECASE,
+        )
+        if not match:
+            return None
+        return match.group(1).replace(r"\\/", "/").replace(r"\\u0026", "&")
+
+    return value("video_url"), value("video_alt_url")
+
+
 def _extract_qualities(soup: BeautifulSoup, page_url: str) -> tuple[VideoQuality, ...]:
     found: list[VideoQuality] = []
     seen: set[str] = set()
@@ -57,14 +72,14 @@ def _extract_qualities(soup: BeautifulSoup, page_url: str) -> tuple[VideoQuality
         if absolute in seen:
             return
         seen.add(absolute)
-        page_origin = f"{urlparse(page_url).scheme}://{urlparse(page_url).netloc}"
         found.append(VideoQuality(
             label.strip() or _quality_label(absolute, context),
             absolute,
             headers={
+                # Match the working BEGG WatchPorn provider request profile.
+                "User-Agent": "Mozilla/5.0",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Referer": page_url,
-                "Origin": page_origin,
-                "Accept": "video/mp4,video/*;q=0.9,*/*;q=0.8",
                 "Accept-Encoding": "identity",
             },
         ))
@@ -261,10 +276,34 @@ class WatchPornAdapter(SiteAdapter):
         categories = tuple(dict.fromkeys(
             _text(node) for node in soup.select('a[href*="/categories/"]') if _text(node)
         ))
+        # WatchPorn exposes its signed MP4 URLs in these player fields.
+        # Prefer them over incidental MP4 strings elsewhere in the page.
+        primary_url, alternate_url = _player_urls(response.text)
+        player_qualities: list[VideoQuality] = []
+        for label, raw_url in (("720p", primary_url), ("1080p", alternate_url)):
+            if not raw_url:
+                continue
+            try:
+                media_url = _media_url(raw_url, final_url)
+            except ValueError:
+                continue
+            if any(item.url == media_url for item in player_qualities):
+                continue
+            player_qualities.append(VideoQuality(
+                label,
+                media_url,
+                headers={
+                    "User-Agent": "Mozilla/5.0",
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Referer": final_url,
+                    "Accept-Encoding": "identity",
+                },
+            ))
+        qualities = tuple(player_qualities) or _extract_qualities(soup, final_url)
         return Video(
             site=self.site_id, video_id=match.group(1), title=title, url=final_url,
             thumbnail=thumbnail, people=people, categories=categories,
-            qualities=_extract_qualities(soup, final_url),
+            qualities=qualities,
         )
 
     async def download_quality(
