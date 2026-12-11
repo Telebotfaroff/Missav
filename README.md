@@ -27,6 +27,7 @@ Each site has its own adapter. The bot does not register or query any other webs
 - Download progress and Telegram upload through WZGram.
 - One shared upload destination for both websites when `UPLOAD_CHAT_ID` is configured.
 - Optional owner allow-list using `OWNER_IDS`.
+- Telegram-channel backup for `jobs.sqlite3` and `bot-settings.json`, with startup restore, 10-minute snapshots, checksum validation, fallback to up to 10 retained backups, and a final graceful-shutdown snapshot.
 
 Page scanning automatically follows up to 10 consecutive listing pages, deduplicates video URLs, and then offers individual videos or a batch download. If more pages remain after the limit, the bot reports that the next page can be scanned separately.
 
@@ -51,6 +52,8 @@ Set these required values in `.env`:
 Set `UPLOAD_CHAT_ID` to the shared destination channel ID or username. This is required for uploads so both websites always deliver to the same channel. Add the bot as an administrator in that channel with permission to post messages.
 
 Optionally set `OWNER_IDS` to comma-separated Telegram user IDs to restrict bot usage. If blank, the bot is available to anyone who can message it.
+
+For persistence across Colab runtime resets, create a **separate private Telegram channel** and set `BACKUP_CHAT_ID` to its channel ID. Add the bot as an administrator with permission to post and pin messages. The bot restores the newest valid pinned backup before starting its queue/scanner, uploads a new backup every 10 minutes, and keeps up to 10 backup messages in that channel. Each archive contains a consistent SQLite snapshot plus `bot-settings.json`; checksums and SQLite integrity are verified before restoring. If the newest archive is damaged, the bot tries retained backups. If no valid backup is available, it keeps the local database and starts without overwriting it. Keep the backup channel private because it contains your job history, watchlist and bot preferences.
 
 Run:
 
@@ -89,4 +92,4 @@ The existing live site diagnostics and bounded 1PORN speed benchmark are retaine
 
 ## Google Colab
 
-Open the notebook directly in Colab using the [Open in Google Colab](https://colab.research.google.com/github/Telebotfaroff/Missav/blob/main/notebooks/Run_Media_Bot_Colab.ipynb) link above, or open [`notebooks/Run_Media_Bot_Colab.ipynb`](notebooks/Run_Media_Bot_Colab.ipynb) manually. Run the setup cells once to clone `main`, install dependencies and enter Telegram credentials privately. Start the bot with the **Start bot** cell. To fetch the newest code later, run **Update bot from GitHub**; it pulls the latest `main`, updates the installed package and restarts only the bot process. Your Colab runtime and credentials stay in place, and downloaded files plus the SQLite job queue in `/content/missav-downloads` are preserved across bot-process restarts. A full Colab runtime reset clears this local storage, so use persistent hosting or mounted storage for recovery across runtime resets. You do not need to restart the Colab runtime. Keep the runtime connected while the bot is running; Colab is not an always-on host. Credentials are not saved in the notebook.
+Open the notebook directly in Colab using the [Open in Google Colab](https://colab.research.google.com/github/Telebotfaroff/Missav/blob/main/notebooks/Run_Media_Bot_Colab.ipynb) link above, or open [`notebooks/Run_Media_Bot_Colab.ipynb`](notebooks/Run_Media_Bot_Colab.ipynb) manually. Run the setup cells once to clone `main`, install dependencies and enter Telegram credentials privately. Start the bot with the **Start bot** cell. To fetch the newest code later, run **Update bot from GitHub**; it pulls the latest `main`, updates the installed package and restarts only the bot process. Your Colab runtime and credentials stay in place, and downloaded files plus the SQLite job queue in `/content/missav-downloads` are preserved across bot-process restarts. To preserve the SQLite queue, saved-page watchlist and site preferences across a full runtime reset, enter a private backup channel ID in the credentials cell. The bot restores from that channel at startup and publishes backups every 10 minutes. The backup channel must be private, with the bot added as an administrator allowed to post and pin messages. You do not need to restart the Colab runtime. Keep the runtime connected while the bot is running; Colab is not an always-on host. Credentials are not saved in the notebook.
