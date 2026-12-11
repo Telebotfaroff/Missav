@@ -53,7 +53,7 @@ Set these required values in `.env`:
 - `BOT_TOKEN` — token from BotFather.
 - `API_ID` and `API_HASH` — Telegram API credentials from my.telegram.org.
 
-Set `UPLOAD_CHAT_ID` to the shared destination channel ID or username. This is required for uploads so both websites always deliver to the same channel. Add the bot as an administrator in that channel with permission to post messages.
+Set `UPLOAD_CHAT_ID` to the shared destination channel ID or username. This is required for uploads so all enabled websites always deliver to the same channel. Add the bot as an administrator in that channel with permission to post messages.
 
 Optionally set `OWNER_IDS` to comma-separated Telegram user IDs to restrict bot usage. If blank, the bot is available to anyone who can message it.
 
