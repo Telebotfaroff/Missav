@@ -134,7 +134,15 @@ class MediaBot:
     def _save_settings(self) -> None:
         temporary = self._settings_path.with_suffix(".tmp")
         temporary.write_text(json.dumps(self._user_settings, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            temporary.chmod(0o600)
+        except OSError:
+            pass
         temporary.replace(self._settings_path)
+        try:
+            self._settings_path.chmod(0o600)
+        except OSError:
+            pass
 
     def _default_search_site(self, user_id: int) -> str:
         return self._user_settings.get(str(user_id), {}).get("search_site", "both")
