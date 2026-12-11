@@ -61,9 +61,13 @@ class MediaBot:
         self._backup_task: asyncio.Task | None = None
         self._settings_path = self.download_dir / "bot-settings.json"
         self._user_settings = self._load_user_settings()
-        saved_upload_chat = self._user_settings.get("__global__", {}).get("upload_chat_id")
-        if saved_upload_chat:
-            self.upload_chat_id = int(saved_upload_chat) if str(saved_upload_chat).lstrip("-").isdigit() else str(saved_upload_chat)
+        if "__global__" in self._user_settings:
+            saved_upload_chat = self._user_settings["__global__"].get("upload_chat_id", "")
+            self.upload_chat_id = (
+                int(saved_upload_chat)
+                if saved_upload_chat and str(saved_upload_chat).lstrip("-").isdigit()
+                else str(saved_upload_chat) if saved_upload_chat else None
+            )
         self._pending_upload_channel: set[int] = set()
         self.backup_manager = (
             TelegramBackupManager(
@@ -98,8 +102,8 @@ class MediaBot:
             if isinstance(data, dict):
                 settings: dict[str, dict[str, str]] = {}
                 global_settings = data.get("__global__", {})
-                if isinstance(global_settings, dict) and global_settings.get("upload_chat_id"):
-                    settings["__global__"] = {"upload_chat_id": str(global_settings["upload_chat_id"])}
+                if isinstance(global_settings, dict) and "upload_chat_id" in global_settings:
+                    settings["__global__"] = {"upload_chat_id": str(global_settings["upload_chat_id"] or "")}
                 for user_id, value in data.items():
                     if user_id != "__global__" and isinstance(value, dict) and value.get("search_site", "both") in {"both", "neporn", "1porn"}:
                         settings[str(user_id)] = {"search_site": value.get("search_site", "both")}
@@ -124,10 +128,9 @@ class MediaBot:
 
     def _set_upload_chat_id(self, chat_id: int | str | None) -> None:
         self.upload_chat_id = chat_id
-        if chat_id is None:
-            self._user_settings.pop("__global__", None)
-        else:
-            self._user_settings["__global__"] = {"upload_chat_id": str(chat_id)}
+        self._user_settings["__global__"] = {
+            "upload_chat_id": str(chat_id) if chat_id is not None else ""
+        }
         self._save_settings()
 
     @staticmethod
@@ -932,7 +935,7 @@ class MediaBot:
             me = await self.app.get_me()
             member = await self.app.get_chat_member(chat.id, me.id)
             status = str(getattr(member, "status", "")).lower()
-            if status not in {"administrator", "creator", "chatmemberstatus.administrator", "chatmemberstatus.owner"}:
+            if status not in {"administrator", "creator", "chatmemberstatus.administrator", "chatmemberstatus.owner", "chatmemberstatus.creator"}:
                 return await message.reply_text(
                     "⚠️ The bot is not an administrator in that channel. Add it as an admin with post permission, then try again."
                 )
@@ -1422,6 +1425,13 @@ class MediaBot:
                     # Apply any schema migrations introduced after the restored snapshot.
                     await asyncio.to_thread(self.job_store._initialize)
                 self._user_settings = self._load_user_settings()
+                if "__global__" in self._user_settings:
+                    saved_upload_chat = self._user_settings["__global__"].get("upload_chat_id", "")
+                    self.upload_chat_id = (
+                        int(saved_upload_chat)
+                        if saved_upload_chat and str(saved_upload_chat).lstrip("-").isdigit()
+                        else str(saved_upload_chat) if saved_upload_chat else None
+                    )
 
             recovered = await asyncio.to_thread(self.job_store.recover_running)
             if recovered:
