@@ -17,9 +17,9 @@ def extract_model_profiles(
     site: str,
 ) -> list[tuple[str, str]]:
     """Extract canonical model-profile URLs from a model directory page."""
-    if site not in {"neporn", "1porn"}:
+    if site not in {"neporn", "1porn", "watchporn"}:
         raise ValueError(f"Unsupported model directory site: {site}")
-    allowed_hosts = {"neporn.com"} if site == "neporn" else {"1porn.tv", "www.1porn.tv"}
+    allowed_hosts = ({"neporn.com"} if site == "neporn" else {"1porn.tv", "www.1porn.tv"} if site == "1porn" else {"watchporn.to", "www.watchporn.to"})
     soup = BeautifulSoup(html, "html.parser")
     profiles: dict[str, str] = {}
     for anchor in soup.select("a[href]"):
