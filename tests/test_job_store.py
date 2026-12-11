@@ -254,7 +254,8 @@ def test_cancel_active_jobs_cancels_queued_and_running_but_keeps_history(tmp_pat
     queued, _ = store.enqueue(kind="download", source="queued", dedupe_key="queued")
     running, _ = store.enqueue(kind="download", source="running", dedupe_key="running")
     completed, _ = store.enqueue(kind="download", source="completed", dedupe_key="completed")
-    store.claim_next()
+    assert store.claim_next().id == queued.id
+    assert store.claim_next().id == running.id
     store.set_status(completed.id, "completed")
 
     cancelled_count = store.cancel_active_jobs()
