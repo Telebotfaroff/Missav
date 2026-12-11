@@ -108,6 +108,7 @@ class MediaBot:
                 [InlineKeyboardButton("🔎 Search all sites", callback_data="search:all"),
                  InlineKeyboardButton("🌐 Sites", callback_data="sites")],
                 [InlineKeyboardButton("⚙️ Search site settings", callback_data="site_settings")],
+                [InlineKeyboardButton("📋 Download queue", callback_data="queue")],
                 [InlineKeyboardButton("📥 Downloads help", callback_data="help:downloads")],
             ])
             await message.reply_text(
@@ -136,6 +137,25 @@ class MediaBot:
                 if job.last_error and job.status == "failed":
                     lines.append(f"   Error: {job.last_error[:120]}")
             await message.reply_text("\n".join(lines))
+
+        @self.app.on_callback_query(filters.regex(r"^queue$"))
+        async def queue_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            await query.answer("Refreshing queue…")
+            counts = await asyncio.to_thread(self.job_store.counts)
+            jobs = await asyncio.to_thread(self.job_store.list_jobs, limit=12)
+            lines = [
+                "📋 **DOWNLOAD QUEUE**",
+                f"⏳ Queued: {counts['queued']} · ⚙️ Running: {counts['running']}",
+                f"✅ Completed: {counts['completed']} · ❌ Failed: {counts['failed']}",
+                f"🚫 Cancelled: {counts['cancelled']}",
+                "",
+            ]
+            for job in jobs:
+                lines.append(f"#{job.id} · {job.status.upper()} · {job.source[:65]}")
+            lines.append("\\nUse /queue to refresh this view.")
+            await query.message.edit_text("\\n".join(lines))
 
         @self.app.on_message(filters.private & filters.command("sites"))
         async def sites_handler(_client, message):
@@ -216,7 +236,8 @@ class MediaBot:
                 "• Use /site to set your personal default search site.\n"
                 "• Send a video URL for one video.\n"
                 "• Send a model/channel/category/listing URL for a batch.\n"
-                "• Choose a result, then choose its quality."
+                "• Choose a result, then choose its quality.\\n"
+                "• Use /queue to monitor queued, active, completed and failed jobs."
             )
 
         @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "sites", "site", "queue"]))
