@@ -28,12 +28,21 @@ class FileNextError(RuntimeError):
 
 
 class FileNextUploader:
-    def __init__(self, api_key: str | None = None, *, part_workers: int | None = None) -> None:
+    def __init__(
+        self,
+        api_key: str | None = None,
+        *,
+        part_workers: int | None = None,
+        simple_limit: int = SIMPLE_LIMIT,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         self.api_key = (api_key if api_key is not None else os.getenv("FILENEXT_API_KEY", "")).strip()
         self.part_workers = max(
             1,
             min(12, part_workers or int(os.getenv("FILENEXT_PART_WORKERS", "8"))),
         )
+        self.simple_limit = max(0, simple_limit)
+        self.transport = transport
 
     def configured(self) -> bool:
         return bool(self.api_key)
@@ -96,8 +105,13 @@ class FileNextUploader:
 
         limits = httpx.Limits(max_connections=max(8, self.part_workers + 2), max_keepalive_connections=max(4, self.part_workers))
         timeout = httpx.Timeout(connect=30, read=900, write=900, pool=60)
-        async with httpx.AsyncClient(limits=limits, timeout=timeout, follow_redirects=True) as client:
-            if size <= SIMPLE_LIMIT:
+        async with httpx.AsyncClient(
+            limits=limits,
+            timeout=timeout,
+            follow_redirects=True,
+            transport=self.transport,
+        ) as client:
+            if size <= self.simple_limit:
                 result = await self._simple_or_multipart(client, file_path, filename, size, on_progress)
             else:
                 result = await self._multipart(client, file_path, filename, size, on_progress)
