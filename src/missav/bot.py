@@ -1164,13 +1164,25 @@ class MediaBot:
                     )
                     for watch in watches:
                         try:
-                            added, duplicates, errors, cursor = await self._scan_watch(watch)
+                            added, duplicates, errors, cursor, baseline_ready = await self._scan_watch(watch)
                             await asyncio.to_thread(
                                 self.job_store.mark_watch_scanned,
                                 watch.id,
                                 cursor_url=cursor,
                             )
-                            if added or errors:
+                            if baseline_ready:
+                                await asyncio.to_thread(
+                                    self.job_store.complete_watch_baseline, watch.id
+                                )
+                                await self.app.send_message(
+                                    chat_id=watch.owner_id,
+                                    text=(
+                                        f"✅ **WATCH BASELINE READY · PAGE #{watch.id}**\n"
+                                        "Existing videos have been recorded. Future new uploads "
+                                        "will enter the download queue automatically."
+                                    ),
+                                )
+                            elif added or errors:
                                 await self.app.send_message(
                                     chat_id=watch.owner_id,
                                     text=(
@@ -1201,7 +1213,7 @@ class MediaBot:
             except TimeoutError:
                 pass
 
-    async def _scan_watch(self, watch) -> tuple[int, int, int, str | None]:
+    async def _scan_watch(self, watch) -> tuple[int, int, int, str | None, bool]:
         adapter = self.registry.get(watch.site)
         root = await adapter.list_page(watch.url)
         pages = [root]
@@ -1222,21 +1234,41 @@ class MediaBot:
                     seen.add(identity)
                     videos.append(video)
 
+        # First walk the saved page's pagination to establish a baseline.
+        # This prevents enabling auto mode from downloading the entire old catalog.
+        if not watch.baseline_complete:
+            keys = [video.video_id or video.url for video in videos]
+            await asyncio.to_thread(
+                self.job_store.mark_watch_videos_seen,
+                watch.id,
+                keys,
+            )
+            baseline_ready = cursor is None
+            return 0, 0, 0, cursor, baseline_ready
+
         added = duplicates = errors = 0
         for card in videos:
+            identity = card.video_id or card.url
             try:
                 detail = await adapter.get_video(card.url)
                 if not detail.qualities:
                     errors += 1
                     continue
+
                 def quality_rank(item):
-                    match = re.search(r"(\d{3,4})\s*p", item.label, re.IGNORECASE)
+                    match = re.search(r"(\\d{3,4})\\s*p", item.label, re.IGNORECASE)
                     return int(match.group(1)) if match else 0
+
                 quality = max(detail.qualities, key=quality_rank)
                 _job, created = await self._enqueue_job(
                     detail,
                     quality,
                     chat_id=watch.owner_id,
+                )
+                await asyncio.to_thread(
+                    self.job_store.mark_watch_video_seen,
+                    watch.id,
+                    identity,
                 )
                 if created:
                     added += 1
@@ -1245,7 +1277,7 @@ class MediaBot:
             except Exception:
                 errors += 1
                 log.exception("Auto scanner could not inspect video %s", card.url)
-        return added, duplicates, errors, cursor
+        return added, duplicates, errors, cursor, False
 
     async def run(self) -> None:
         try:
