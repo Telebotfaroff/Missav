@@ -407,8 +407,8 @@ class MediaBot:
 
         @self.app.on_callback_query(filters.regex(r"^filenext_key_set$"))
         async def filenext_key_set_callback(_client, query):
-            if not self._allowed(query.from_user.id):
-                return await query.answer("Access denied.", show_alert=True)
+            if not self.owner_ids or query.from_user.id not in self.owner_ids:
+                return await query.answer("Configure OWNER_IDS; only configured owners can manage API keys.", show_alert=True)
             self._pending_filenext_key.add(query.from_user.id)
             await query.answer()
             await query.message.edit_text(
@@ -423,8 +423,8 @@ class MediaBot:
 
         @self.app.on_callback_query(filters.regex(r"^filenext_key_clear$"))
         async def filenext_key_clear_callback(_client, query):
-            if not self._allowed(query.from_user.id):
-                return await query.answer("Access denied.", show_alert=True)
+            if not self.owner_ids or query.from_user.id not in self.owner_ids:
+                return await query.answer("Configure OWNER_IDS; only configured owners can manage API keys.", show_alert=True)
             self._set_filenext_api_key(None)
             await query.answer("Bot-saved key removed; environment key remains active if configured.")
             await self._show_upload_settings(query.message, edit=True)
@@ -1202,7 +1202,7 @@ class MediaBot:
             rows.append([InlineKeyboardButton("🗑 Remove Telegram channel", callback_data="upload_clear")])
         if self.filenext_chat_id is not None:
             rows.append([InlineKeyboardButton("🗑 Remove FileNext link channel", callback_data="filenext_clear")])
-        if self.filenext_uploader.configured():
+        if self._user_settings.get("__global__", {}).get("filenext_api_key"):
             rows.append([InlineKeyboardButton("🗑 Remove bot-saved FileNext key", callback_data="filenext_key_clear")])
         api_status = "Configured (key hidden)" if self.filenext_uploader.configured() else "Missing — add key here or set FILENEXT_API_KEY in env"
         body = (
