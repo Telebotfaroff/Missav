@@ -65,6 +65,8 @@ class MediaBot:
         self._pending_searches: dict[str, tuple[int, str]] = {}
         self.job_store = JobStore(self.download_dir / "jobs.sqlite3")
         self._queue_wakeup = asyncio.Event()
+        self._queue_claim_lock = asyncio.Lock()
+        self._batch_runs: dict[str, dict] = {}
         self._scanner_wakeup = asyncio.Event()
         self._queue_worker_task: asyncio.Task | None = None
         self._active_job_id: int | None = None
@@ -1088,46 +1090,62 @@ class MediaBot:
             return
 
         status = await message.reply_text(
-            f"📦 Adding {len(page.items)} videos to the persistent queue…"
+            f"📦 **BULK QUEUE**\n━━━━━━━━━━━━━━━━━━\n"
+            f"Preparing {len(page.items)} videos…"
         )
+        batch_id = uuid.uuid4().hex
         added = 0
         duplicates = 0
         failed = 0
-        for video in page.items:
-            try:
-                detail = await self.registry.get(video.site).get_video(video.url)
-                if not detail.qualities:
+        # Prevent the queue worker from claiming this batch before its shared
+        # progress message and final job count have been registered.
+        async with self._queue_claim_lock:
+            for video in page.items:
+                try:
+                    detail = await self.registry.get(video.site).get_video(video.url)
+                    if not detail.qualities:
+                        failed += 1
+                        continue
+                    quality = next(
+                        (
+                            item for item in detail.qualities
+                            if preferred_quality
+                            and item.label.casefold() == preferred_quality.casefold()
+                        ),
+                        detail.qualities[0],
+                    )
+                    _job, created = await self._enqueue_job(
+                        detail,
+                        quality,
+                        chat_id=message.chat.id,
+                        batch_id=batch_id,
+                    )
+                    if created:
+                        added += 1
+                    else:
+                        duplicates += 1
+                except Exception:
                     failed += 1
-                    continue
-                quality = next(
-                    (
-                        item for item in detail.qualities
-                        if preferred_quality
-                        and item.label.casefold() == preferred_quality.casefold()
-                    ),
-                    detail.qualities[0],
-                )
-                _job, created = await self._enqueue_job(
-                    detail,
-                    quality,
-                    chat_id=message.chat.id,
-                )
-                if created:
-                    added += 1
-                else:
-                    duplicates += 1
-            except Exception:
-                failed += 1
-                log.exception("Could not queue batch item: %s", video.url)
+                    log.exception("Could not queue batch item: %s", video.url)
 
-        self._queue_wakeup.set()
-        await status.edit_text(
-            f"📦 **Batch added to queue**\n"
-            f"➕ New jobs: {added}\n"
-            f"♻️ Already queued/completed: {duplicates}\n"
-            f"⚠️ Could not add: {failed}\n\n"
-            "Use /queue to monitor progress."
-        )
+            if added:
+                self._batch_runs[batch_id] = {
+                    "status": status,
+                    "total": added,
+                    "completed": 0,
+                    "failed": 0,
+                    "current": None,
+                    "duplicates": duplicates,
+                    "queue_errors": failed,
+                }
+            await status.edit_text(
+                f"📦 **BULK QUEUE READY**\n━━━━━━━━━━━━━━━━━━\n"
+                f"➕ Queued: {added}/{len(page.items)}\n"
+                f"♻️ Skipped duplicates: {duplicates}\n"
+                f"⚠️ Could not add: {failed}\n\n"
+                + ("Starting one shared live progress message…" if added else "No new videos to process.")
+            )
+            self._queue_wakeup.set()
 
     @staticmethod
     def _video_payload(video: Video, quality: VideoQuality) -> dict:
@@ -1341,8 +1359,11 @@ class MediaBot:
         quality: VideoQuality,
         *,
         chat_id: int | str,
+        batch_id: str | None = None,
     ) -> tuple[Job, bool]:
         payload = self._video_payload(video, quality)
+        if batch_id:
+            payload["batch_id"] = batch_id
         identity = video.video_id or video.url
         job, created = await asyncio.to_thread(
             self.job_store.enqueue,
@@ -1379,7 +1400,8 @@ class MediaBot:
 
     async def _process_queue(self) -> None:
         while True:
-            job = await asyncio.to_thread(self.job_store.claim_next)
+            async with self._queue_claim_lock:
+                job = await asyncio.to_thread(self.job_store.claim_next)
             if job is None:
                 self._queue_wakeup.clear()
                 try:
@@ -1391,18 +1413,32 @@ class MediaBot:
             self._active_job_id = job.id
             try:
                 video, quality = self._restore_job_media(job.payload)
-                status = await self.app.send_message(
-                    chat_id=job.payload["chat_id"],
-                    text=(
-                        f"📥 **Processing job #{job.id}**\n"
-                        f"🎬 {video.title}\n"
-                        f"🌐 {video.site.upper()} · {quality.label}"
-                    ),
+                batch_id = job.payload.get("batch_id")
+                batch = self._batch_runs.get(batch_id) if batch_id else None
+                if batch:
+                    batch["current"] = video.title
+                    status = batch["status"]
+                    await self._edit_batch_status(batch, active=True)
+                else:
+                    status = await self.app.send_message(
+                        chat_id=job.payload["chat_id"],
+                        text=(
+                            f"📥 **Processing job #{job.id}**\n"
+                            f"🎬 {video.title}\n"
+                            f"🌐 {video.site.upper()} · {quality.label}"
+                        ),
+                    )
+                await self._download_and_upload(
+                    status, video, quality, reply=False,
+                    batch_info=batch,
                 )
-                await self._download_and_upload(status, video, quality, reply=False)
                 await asyncio.to_thread(
                     self.job_store.set_status, job.id, "completed"
                 )
+                if batch:
+                    batch["completed"] += 1
+                    batch["current"] = None
+                    await self._edit_batch_status(batch)
                 log.info("Queue job %s completed: %s", job.id, video.url)
                 self._active_job_id = None
             except asyncio.CancelledError:
@@ -1444,9 +1480,59 @@ class MediaBot:
                         "failed",
                         error=f"{type(exc).__name__}: {str(exc)[:400]}",
                     )
+                    batch_id = job.payload.get("batch_id")
+                    batch = self._batch_runs.get(batch_id) if batch_id else None
+                    if batch:
+                        batch["failed"] += 1
+                        batch["current"] = None
+                        await self._edit_batch_status(batch)
                 self._active_job_id = None
 
-    async def _download_and_upload(self, message, video: Video, quality, *, reply: bool = True) -> None:
+    async def _edit_batch_status(self, batch: dict, *, active: bool = False) -> None:
+        total = batch["total"]
+        completed = batch["completed"]
+        failed = batch["failed"]
+        finished = completed + failed
+        if active and batch.get("current"):
+            text = (
+                f"📦 **BULK DOWNLOAD** · {finished}/{total} finished\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"🎬 Now processing: {batch['current']}\n"
+                f"✅ Completed: {completed}   ❌ Failed: {failed}\n"
+                f"⏳ Remaining: {max(0, total - finished)}"
+            )
+        elif finished >= total:
+            text = (
+                f"🏁 **BULK COMPLETE**\n━━━━━━━━━━━━━━━━━━\n"
+                f"📚 Total queued: {total}\n"
+                f"✅ Successful: {completed}\n"
+                f"❌ Failed: {failed}\n"
+                f"♻️ Duplicates skipped: {batch['duplicates']}\n"
+                f"⚠️ Could not add: {batch['queue_errors']}"
+            )
+        else:
+            text = (
+                f"📦 **BULK PROGRESS** · {finished}/{total} finished\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"✅ Completed: {completed}\n"
+                f"❌ Failed: {failed}\n"
+                f"⏳ Remaining: {total - finished}"
+                + (f"\n🎬 Next: {batch['current']}" if batch.get("current") else "")
+            )
+        try:
+            await batch["status"].edit_text(text, disable_web_page_preview=True)
+        except Exception as exc:
+            log.debug("Bulk progress edit skipped: %s", exc)
+        if finished >= total:
+            for key, value in list(self._batch_runs.items()):
+                if value is batch:
+                    self._batch_runs.pop(key, None)
+                    break
+
+    async def _download_and_upload(
+        self, message, video: Video, quality, *,
+        reply: bool = True, batch_info: dict | None = None,
+    ) -> None:
         destination = self.upload_destination
         if not self._has_delivery_destination():
             error = "The selected upload destination is not configured. Open /upload to finish setup."
@@ -1528,6 +1614,10 @@ class MediaBot:
         def render_upload_status() -> str:
             lines = [
                 "📤 **UPLOAD CENTER**",
+                *(
+                    [f"📦 **BULK** · {batch_info['completed'] + batch_info['failed']}/{batch_info['total']} finished"]
+                    if batch_info else []
+                ),
                 "━━━━━━━━━━━━━━━━━━━━",
                 f"🎬 {video.title}",
                 f"🎞 {resolution}   ·   ⏱ {duration_text}",
@@ -1762,12 +1852,13 @@ class MediaBot:
             delivery_text = "Delivered to " + " + ".join(outcomes)
             if failures:
                 delivery_text += "\nPartial failure: " + " | ".join(failures)
-            await edit_status(
-                f"✅ DELIVERY COMPLETE\n━━━━━━━━━━━━━━━━━━\n🎬 {video.title}\n"
-                f"📐 {resolution} · {duration_text}\n📦 {size_text}\n"
-                f"🌐 {video.site.upper()} · {quality.label}\n📤 {delivery_text}",
-                force=True,
-            )
+            if not batch_info:
+                await edit_status(
+                    f"✅ DELIVERY COMPLETE\n━━━━━━━━━━━━━━━━━━\n🎬 {video.title}\n"
+                    f"📐 {resolution} · {duration_text}\n📦 {size_text}\n"
+                    f"🌐 {video.site.upper()} · {quality.label}\n📤 {delivery_text}",
+                    force=True,
+                )
         except asyncio.CancelledError:
             log.info("Download/upload cancelled: %s", video.url)
             try:
