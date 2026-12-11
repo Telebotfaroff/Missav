@@ -75,7 +75,7 @@ def test_video_detail_extracts_metadata_and_quality():
     assert video["video_id"] == "9"
     assert video["title"] == "Page title"
     assert video["thumbnail"] == "https://neporn.com/poster.jpg"
-    assert video["models"] == ("Sample Model",)
+    assert video["people"] == ("Sample Model",)
     assert video["categories"] == ("Drama",)
     assert video["qualities"][0].label == "1080p"
 
