@@ -112,8 +112,8 @@ point used by Colab.
 In Botnext, use the repository ZIP with these settings:
 
 - Python: 3.12 (3.11+ is supported).
-- Install step: `apt-get update && apt-get install -y ffmpeg && uv pip install -r requirements.txt`.
-- This installs the system `ffmpeg` and `ffprobe` executables required for video remuxing, thumbnail preparation and metadata probing. The Botnext build environment must allow `apt-get` package installation.
+- Install step: use Botnext's detected Python dependency installation; `imageio-ffmpeg` is now a project dependency and supplies a bundled FFmpeg executable.
+- The bot prefers system FFmpeg/ffprobe when present and otherwise uses the FFmpeg binary bundled with `imageio-ffmpeg`; metadata probing falls back to parsing FFmpeg output when ffprobe is unavailable.
 - Start command: `python bot.py`.
 
 Keep `bot.py`, `requirements.txt`, `pyproject.toml`, and `src/` at the
