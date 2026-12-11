@@ -276,7 +276,7 @@ class FileNextUploader:
                     next_index += 1
                 try:
                     await upload_part(number)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - stop sibling workers after the first failed part
                     first_error = exc
                     return
 
