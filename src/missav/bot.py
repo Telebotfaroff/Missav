@@ -1604,7 +1604,7 @@ class MediaBot:
                             parse_mode="html",
                             disable_web_page_preview=False,
                         )
-                except Exception as exc:  # noqa: BLE001 - the remote FileNext upload already succeeded
+                except Exception as exc:
                     failures.append(f"FileNext link post failed: {type(exc).__name__}: {exc}")
                     log.exception("FileNext upload succeeded but its Telegram share card could not be posted")
 
