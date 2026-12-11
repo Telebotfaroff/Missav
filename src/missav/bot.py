@@ -890,6 +890,9 @@ class MediaBot:
             people=tuple(raw_video.get("people") or raw_video.get("models") or ()),
             content_identity=raw_video.get("content_identity"),
             categories=tuple(raw_video.get("categories") or ()),
+            # The adapter validates that the selected quality is a member of
+            # video.qualities. Queue payloads store the selected quality separately,
+            # so restore it onto the Video before passing both to the adapter.
             qualities=(),
             metadata=raw_video.get("metadata") or {},
         )
@@ -899,6 +902,19 @@ class MediaBot:
             file_size=raw_quality.get("file_size"),
             filename=raw_quality.get("filename"),
             headers=raw_quality.get("headers") or {},
+        )
+        video = Video(
+            site=video.site,
+            video_id=video.video_id,
+            title=video.title,
+            url=video.url,
+            thumbnail=video.thumbnail,
+            duration_seconds=video.duration_seconds,
+            people=video.people,
+            categories=video.categories,
+            qualities=(quality,),
+            metadata=video.metadata,
+            content_identity=video.content_identity,
         )
         return video, quality
 
