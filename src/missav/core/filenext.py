@@ -74,11 +74,11 @@ class FileNextUploader:
             data = response.json() if raw else {}
         except ValueError:
             data = {"error": raw[:500]}
+        if not isinstance(data, dict):
+            data = {"error": str(data)[:500]}
         if not response.is_success:
             detail = data.get("error") or data.get("message") or raw
             raise FileNextError(f"FileNext {method} {path} failed ({response.status_code}): {str(detail)[:500]}")
-        if not isinstance(data, dict):
-            raise FileNextError("FileNext returned an unexpected response.")
         return data
 
     @staticmethod
@@ -143,10 +143,10 @@ class FileNextUploader:
                 result = response.json()
             except ValueError:
                 result = {"error": response.text[:500]}
+            if not isinstance(result, dict):
+                result = {"error": str(result)[:500]}
             if response.is_success:
                 await self._progress(on_progress, size, size)
-                if not isinstance(result, dict):
-                    raise FileNextError("FileNext returned an unexpected simple-upload response.")
                 return result
             if response.status_code not in RETRYABLE_STATUSES:
                 detail = result.get("error") or result.get("message") or response.text
