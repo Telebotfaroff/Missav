@@ -13,7 +13,7 @@ from missav.core.models import SearchPage, Video, VideoQuality
 from missav.sites.base import SiteAdapter
 
 _ALLOWED_HOSTS = {"watchporn.to", "www.watchporn.to"}
-_VIDEO_PATH = re.compile(r"/video/(\d+)(?:/|$)", re.IGNORECASEGNORECASE)
+_VIDEO_PATH = re.compile(r"/video/(\d+)(?:/|$)", re.IGNORECASE)
 
 
 def _checked_url(value: str, base: str) -> str:
