@@ -291,6 +291,19 @@ class JobStore:
         assert job is not None
         return job
 
+    def cancel_active_jobs(self) -> int:
+        """Atomically cancel every queued or running job and return the count."""
+        with closing(self._connect()) as connection:
+            cursor = connection.execute(
+                """
+                UPDATE jobs
+                SET status='cancelled', last_error='Cancelled by /cancelall', updated_at=?
+                WHERE status IN ('queued', 'running')
+                """,
+                (_now(),),
+            )
+            return cursor.rowcount
+
     def recover_running(self) -> int:
         """Requeue jobs left running by a stopped or disconnected process."""
         with closing(self._connect()) as connection:
