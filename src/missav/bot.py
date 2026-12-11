@@ -16,6 +16,7 @@ from wzgram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from missav.core.http import HttpClient
 from missav.core.job_store import Job, JobStore
+from missav.core.dedupe import content_dedupe_key
 from missav.core.models import SearchPage, Video, VideoQuality
 from missav.core.registry import SiteRegistry
 from missav.core.telegram_backup import TelegramBackupManager
@@ -860,6 +861,7 @@ class MediaBot:
             kind="download_upload",
             source=video.url,
             dedupe_key=f"{video.site}:{identity}",
+            content_key=content_dedupe_key(video.title, video.url),
             payload={"chat_id": chat_id, **payload},
             max_attempts=3,
         )
@@ -1266,6 +1268,14 @@ class MediaBot:
         for card in videos:
             identity = card.video_id or card.url
             try:
+                already_seen = await asyncio.to_thread(
+                    self.job_store.is_watch_video_seen,
+                    watch.id,
+                    identity,
+                )
+                if already_seen:
+                    duplicates += 1
+                    continue
                 detail = await adapter.get_video(card.url)
                 if not detail.qualities:
                     errors += 1
@@ -1279,7 +1289,7 @@ class MediaBot:
                 _job, created = await self._enqueue_job(
                     detail,
                     quality,
-                    chat_id=watch.owner_id,
+                    chat_id=self.upload_chat_id,
                 )
                 await asyncio.to_thread(
                     self.job_store.mark_watch_video_seen,
