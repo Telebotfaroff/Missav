@@ -126,6 +126,7 @@ def test_oneporn_quality_inference_handles_numeric_and_dimension_patterns():
 
 def test_oneporn_duplicate_unlabeled_sources_get_distinct_labels():
     from bs4 import BeautifulSoup
+
     from missav.sites.oneporn.adapter import _player_qualities
 
     soup = BeautifulSoup("""
