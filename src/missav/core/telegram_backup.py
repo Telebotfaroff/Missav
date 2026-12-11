@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import tempfile
 import zipfile
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -30,8 +31,8 @@ def _sha256(path: Path) -> str:
 
 def _snapshot_database(source_path: Path, target_path: Path) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(source_path, timeout=30) as source:
-        with sqlite3.connect(target_path, timeout=30) as target:
+    with closing(sqlite3.connect(source_path, timeout=30)) as source:
+        with closing(sqlite3.connect(target_path, timeout=30)) as target:
             source.backup(target)
             result = target.execute("PRAGMA integrity_check").fetchone()
             if not result or result[0] != "ok":
@@ -109,7 +110,7 @@ def restore_backup_archive(
                 raise ValueError(f"Backup checksum failed for {name}")
 
         snapshot = staging / "jobs.sqlite3"
-        with sqlite3.connect(snapshot) as connection:
+        with closing(sqlite3.connect(snapshot)) as connection:
             integrity = connection.execute("PRAGMA integrity_check").fetchone()
             tables = {
                 row[0]
@@ -166,38 +167,72 @@ class TelegramBackupManager:
         self._lock = asyncio.Lock()
         self._stop = asyncio.Event()
 
+    @staticmethod
+    def _history_ids(caption: str) -> list[int]:
+        for line in caption.splitlines():
+            if line.startswith("ids="):
+                values = []
+                for value in line[4:].split(","):
+                    if value.isdigit():
+                        values.append(int(value))
+                return values
+        return []
+
     async def restore_latest(self) -> bool:
-        """Restore the backup referenced by the channel's pinned message."""
+        """Restore the newest valid backup, falling back through retained message IDs."""
         try:
             chat = await self.app.get_chat(self.channel_id)
-            message = getattr(chat, "pinned_message", None)
-            if message is None:
+            pinned = getattr(chat, "pinned_message", None)
+            if pinned is None:
                 log.info("No pinned Missav backup found in Telegram storage channel")
                 return False
-            caption = getattr(message, "caption", None) or ""
-            if not caption.startswith(BACKUP_MARKER) or getattr(message, "document", None) is None:
-                log.warning("Pinned Telegram storage message is not a Missav database backup")
-                return False
+
+            candidates = [pinned]
+            caption = getattr(pinned, "caption", None) or ""
+            if caption.startswith(BACKUP_MARKER):
+                for message_id in self._history_ids(caption):
+                    if message_id == getattr(pinned, "id", None):
+                        continue
+                    try:
+                        older = await self.app.get_messages(self.channel_id, message_id)
+                    except Exception:
+                        log.exception("Could not fetch retained backup message %s", message_id)
+                        continue
+                    if older is not None:
+                        candidates.append(older)
 
             self.backup_dir.mkdir(parents=True, exist_ok=True)
-            downloaded = await self.app.download_media(
-                message,
-                file_name=str(self.backup_dir / f"restore-{message.id}.zip"),
-            )
-            if not downloaded:
-                raise RuntimeError("Telegram returned no path for the pinned backup download")
-            result = await asyncio.to_thread(
-                restore_backup_archive,
-                downloaded,
-                self.database_path,
-                self.settings_path,
-            )
-            log.info(
-                "Restored Telegram backup created_at=%s settings=%s",
-                result["created_at"],
-                result["settings_restored"],
-            )
-            return True
+            for message in candidates:
+                caption = getattr(message, "caption", None) or ""
+                if (
+                    not caption.startswith(BACKUP_MARKER)
+                    or getattr(message, "document", None) is None
+                ):
+                    continue
+                downloaded = await self.app.download_media(
+                    message,
+                    file_name=str(self.backup_dir / f"restore-{message.id}.zip"),
+                )
+                if not downloaded:
+                    continue
+                try:
+                    result = await asyncio.to_thread(
+                        restore_backup_archive,
+                        downloaded,
+                        self.database_path,
+                        self.settings_path,
+                    )
+                    log.info(
+                        "Restored Telegram backup message_id=%s created_at=%s settings=%s",
+                        message.id,
+                        result["created_at"],
+                        result["settings_restored"],
+                    )
+                    return True
+                except Exception:
+                    log.exception("Retained backup message %s failed validation", message.id)
+            log.warning("No valid Missav backup found in the retained Telegram backups")
+            return False
         except Exception:
             log.exception("Could not restore Telegram database backup; keeping local state")
             return False
@@ -206,6 +241,18 @@ class TelegramBackupManager:
         async with self._lock:
             archive_path: Path | None = None
             try:
+                chat = await self.app.get_chat(self.channel_id)
+                previous = getattr(chat, "pinned_message", None)
+                previous_caption = getattr(previous, "caption", None) or ""
+                previous_ids = (
+                    self._history_ids(previous_caption)
+                    if previous_caption.startswith(BACKUP_MARKER)
+                    else []
+                )
+                if previous is not None and previous_caption.startswith(BACKUP_MARKER):
+                    previous_ids.insert(0, previous.id)
+                previous_ids = list(dict.fromkeys(previous_ids))
+
                 archive_path = await asyncio.to_thread(
                     create_backup_archive,
                     self.database_path,
@@ -216,15 +263,36 @@ class TelegramBackupManager:
                 message = await self.app.send_document(
                     chat_id=self.channel_id,
                     document=str(archive_path),
-                    caption=f"{BACKUP_MARKER}{timestamp}\nMissav jobs, watchlist and settings backup",
+                    caption=f"{BACKUP_MARKER}{timestamp}",
                     disable_notification=True,
+                )
+                retained_ids = [message.id, *previous_ids][: self.retention]
+                caption = (
+                    f"{BACKUP_MARKER}{timestamp}\n"
+                    "Missav jobs, watchlist and settings backup\n"
+                    f"ids={','.join(str(item) for item in retained_ids)}"
+                )
+                await self.app.edit_message_caption(
+                    chat_id=self.channel_id,
+                    message_id=message.id,
+                    caption=caption,
                 )
                 await self.app.pin_chat_message(
                     chat_id=self.channel_id,
                     message_id=message.id,
                     disable_notification=True,
                 )
-                log.info("Uploaded and pinned Telegram backup message_id=%s", message.id)
+                stale_ids = previous_ids[self.retention - 1 :]
+                if stale_ids:
+                    try:
+                        await self.app.delete_messages(self.channel_id, stale_ids)
+                    except Exception:
+                        log.exception("Could not prune old Telegram backup messages")
+                log.info(
+                    "Uploaded and pinned Telegram backup message_id=%s retained=%s",
+                    message.id,
+                    len(retained_ids),
+                )
                 await asyncio.to_thread(self._prune_local_archives)
                 return True
             except Exception:
