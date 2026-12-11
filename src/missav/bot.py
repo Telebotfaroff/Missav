@@ -1302,7 +1302,10 @@ class MediaBot:
             started = True
             if self.backup_manager is not None:
                 # Restore before recovering jobs or starting any worker/scanner.
-                await self.backup_manager.restore_latest()
+                restored = await self.backup_manager.restore_latest()
+                if restored:
+                    # Apply any schema migrations introduced after the restored snapshot.
+                    await asyncio.to_thread(self.job_store._initialize)
                 self._user_settings = self._load_user_settings()
 
             recovered = await asyncio.to_thread(self.job_store.recover_running)
