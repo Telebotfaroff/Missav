@@ -114,9 +114,6 @@ class MediaBot:
                 for user_id, value in data.items():
                     if user_id != "__global__" and isinstance(value, dict):
                         search_site = value.get("search_site", "both")
-                        # Migrate preferences from the removed WatchPorn option.
-                        if search_site == "watchporn":
-                            search_site = "both"
                         if search_site in {"both", "neporn", "1porn"}:
                             settings[str(user_id)] = {"search_site": search_site}
                 return settings
