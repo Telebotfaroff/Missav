@@ -366,6 +366,40 @@ class MediaBot:
             await query.answer("Upload channel cleared.")
             await self._show_upload_settings(query.message, edit=True)
 
+        @self.app.on_callback_query(filters.regex(r"^destination:(telegram|filenext|both)$"))
+        async def destination_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            destination = query.data.split(":", 1)[1]
+            try:
+                self._set_upload_destination(destination)
+            except ValueError as exc:
+                return await query.answer(str(exc), show_alert=True)
+            await query.answer(f"Destination set to {destination.upper()}.")
+            await self._show_upload_settings(query.message, edit=True)
+
+        @self.app.on_callback_query(filters.regex(r"^filenext_set$"))
+        async def filenext_set_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            if not self.filenext_uploader.configured():
+                return await query.answer("Set FILENEXT_API_KEY in Colab credentials first.", show_alert=True)
+            self._pending_filenext_channel.add(query.from_user.id)
+            await query.answer()
+            await query.message.edit_text(
+                "☁️ **Set FileNext link channel**\n\nSend the channel ID (-100...) or @username. "
+                "You can also forward a post from a private channel. The bot must be an administrator "
+                "with permission to post. Send /cancel to leave."
+            )
+
+        @self.app.on_callback_query(filters.regex(r"^filenext_clear$"))
+        async def filenext_clear_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            self._set_filenext_chat_id(None)
+            await query.answer("FileNext link channel cleared.")
+            await self._show_upload_settings(query.message, edit=True)
+
         @self.app.on_message(filters.private & filters.command("queue"))
         async def queue_handler(_client, message):
             if not self._allowed(message.from_user.id):
@@ -638,6 +672,8 @@ class MediaBot:
             text = (message.text or "").strip()
             if message.from_user.id in self._pending_upload_channel:
                 return await self._handle_upload_channel_input(message, text)
+            if message.from_user.id in self._pending_filenext_channel:
+                return await self._handle_filenext_channel_input(message, text)
             pending_token = self._pending_batch_counts.get(message.from_user.id)
             if pending_token:
                 pending_page = self._pages.get(pending_token)
@@ -1094,21 +1130,72 @@ class MediaBot:
         return video, quality
 
     async def _show_upload_settings(self, message, *, edit: bool = False) -> None:
-        current = str(self.upload_chat_id) if self.upload_chat_id is not None else "Not configured"
-        rows = [[InlineKeyboardButton("➕ Add / change channel", callback_data="upload_set")]]
+        telegram_channel = str(self.upload_chat_id) if self.upload_chat_id is not None else "Not configured"
+        filenext_channel = str(self.filenext_chat_id) if self.filenext_chat_id is not None else "Private chat fallback"
+        rows = [
+            [
+                InlineKeyboardButton(("✓ " if self.upload_destination == "telegram" else "") + "📨 Telegram", callback_data="destination:telegram"),
+                InlineKeyboardButton(("✓ " if self.upload_destination == "filenext" else "") + "☁️ FileNext", callback_data="destination:filenext"),
+                InlineKeyboardButton(("✓ " if self.upload_destination == "both" else "") + "🔁 Both", callback_data="destination:both"),
+            ],
+            [InlineKeyboardButton("➕ Add / change Telegram channel", callback_data="upload_set")],
+            [InlineKeyboardButton("➕ Set FileNext link channel", callback_data="filenext_set")],
+        ]
         if self.upload_chat_id is not None:
-            rows.append([InlineKeyboardButton("🗑 Remove channel", callback_data="upload_clear")])
+            rows.append([InlineKeyboardButton("🗑 Remove Telegram channel", callback_data="upload_clear")])
+        if self.filenext_chat_id is not None:
+            rows.append([InlineKeyboardButton("🗑 Remove FileNext link channel", callback_data="filenext_clear")])
+        api_status = "Configured" if self.filenext_uploader.configured() else "Missing FILENEXT_API_KEY"
         body = (
-            "📤 **UPLOAD DESTINATION**\n\n"
-            f"Current channel: {current}\n\n"
-            "Both websites and automatic scans use this shared channel. "
-            "The bot must be an administrator there with permission to post."
+            "📤 **UPLOAD & DELIVERY SETTINGS**\n\n"
+            f"**Default destination:** {self.upload_destination.upper()}\n"
+            f"**Telegram video channel:** {telegram_channel}\n"
+            f"**FileNext API:** {api_status}\n"
+            f"**FileNext link channel:** {filenext_channel}\n\n"
+            "Telegram sends the video to your Telegram channel. FileNext uploads the MP4 and posts "
+            "its share link to the FileNext link channel (or the requesting chat). Both runs the two "
+            "destinations in parallel. Add the bot as an administrator in configured channels."
         )
         markup = InlineKeyboardMarkup(rows)
         if edit:
             await message.edit_text(body, reply_markup=markup)
         else:
             await message.reply_text(body, reply_markup=markup)
+
+    async def _handle_filenext_channel_input(self, message, text: str) -> None:
+        user_id = message.from_user.id
+        if text.startswith("/"):
+            return await message.reply_text("Send a channel ID/username or /cancel.")
+        forwarded_chat = getattr(message, "forward_from_chat", None)
+        chat_id = getattr(forwarded_chat, "id", None)
+        if chat_id is None:
+            value = text.strip()
+            if not (value.startswith("@") or value.lstrip("-").isdigit()):
+                return await message.reply_text("Send a numeric channel ID or @username, or /cancel.")
+            chat_id = int(value) if value.lstrip("-").isdigit() else value
+        try:
+            chat = await self.app.get_chat(chat_id)
+            me = await self.app.get_me()
+            member = await self.app.get_chat_member(chat.id, me.id)
+            status = str(getattr(member, "status", "")).lower()
+            privileges = getattr(member, "privileges", None)
+            can_post = getattr(member, "can_post_messages", None)
+            if can_post is None and privileges is not None:
+                can_post = getattr(privileges, "can_post_messages", None)
+            if status not in {"administrator", "creator", "chatmemberstatus.administrator", "chatmemberstatus.owner", "chatmemberstatus.creator"} or can_post is False:
+                return await message.reply_text("⚠️ The bot needs channel administrator status and permission to post.")
+            resolved_id = int(chat.id)
+            self._set_filenext_chat_id(resolved_id)
+            self._pending_filenext_channel.discard(user_id)
+            title = getattr(chat, "title", None) or getattr(chat, "username", None) or str(resolved_id)
+            await message.reply_text(f"✅ **FileNext link channel saved**\n\n📣 {title}\n🆔 {resolved_id}")
+            await self._show_upload_settings(message)
+        except Exception as exc:
+            log.exception("Could not validate FileNext link channel")
+            await message.reply_text(
+                f"❌ Could not access or validate that channel ({type(exc).__name__}). "
+                "Check that the bot is an admin and try again."
+            )
 
     async def _handle_upload_channel_input(self, message, text: str) -> None:
         user_id = message.from_user.id
