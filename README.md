@@ -17,7 +17,14 @@ Each site has its own adapter. The bot does not register or query any other webs
 - Send an individual video URL to load its available qualities.
 - Send a model, studio/channel, category or listing URL to scan its video cards.
 - Select an individual result or download all videos found on the scanned pages. Batch downloads let you choose a preferred quality, with automatic fallback per video.
-- Parallel HTTP Range downloads with one aggregate progress callback; automatically falls back to sequential streaming when the origin does not advertise byte-range support.\n- Neporn defaults: 32 workers with 8 MiB ranges. 1PORN defaults: 32 workers with 2 MiB ranges.\n- Per-range retries, exact Content-Range/byte-count checks, atomic finalization and cleanup of incomplete files.\n- Download progress and Telegram upload through WZGram.
+- Parallel HTTP Range downloads with one aggregate progress callback; automatically falls back to sequential streaming when the origin does not advertise byte-range support.
+- Neporn defaults: 32 workers with 8 MiB ranges. 1PORN defaults: 32 workers with 2 MiB ranges.
+- Per-range retries, exact Content-Range/byte-count checks, atomic finalization and cleanup of incomplete files.
+- Persistent SQLite job queue shared by individual and batch downloads.
+- Automatic retries and recovery of interrupted jobs after a bot-process restart.
+- Scheduled watchlist scanning for saved Neporn and 1PORN pages; new videos enter the same queue.
+- Scanner runs every 15 minutes, checks up to two pages per saved source per cycle, and persists its pagination cursor.
+- Download progress and Telegram upload through WZGram.
 - One shared upload destination for both websites when `UPLOAD_CHAT_ID` is configured.
 - Optional owner allow-list using `OWNER_IDS`.
 
@@ -55,7 +62,12 @@ python -m missav
 
 - `/start` — bot home screen.
 - `/help` — usage help.
-- `/sites` — enabled sites.\n- `/queue` — queued, running, completed and failed jobs.\n- `/watch URL` — save a Neporn or 1PORN listing/model/channel page for scheduled scanning.\n- `/watches` — list your saved pages.\n- `/unwatch ID` — remove a saved page.\n- `/auto on|off|status` — control scheduled scanning.
+- `/sites` — enabled sites.
+- `/queue` — queued, running, completed and failed jobs.
+- `/watch URL` — save a Neporn or 1PORN listing/model/channel page for scheduled scanning.
+- `/watches` — list your saved pages.
+- `/unwatch ID` — remove a saved page.
+- `/auto on|off|status` — control scheduled scanning.
 
 Send a search phrase to search both sites. Send a supported Neporn or 1PORN URL to scan a page or load a video.
 
