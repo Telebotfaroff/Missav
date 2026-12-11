@@ -21,6 +21,8 @@ Each site has its own adapter. The bot does not register or query any other webs
 - Neporn defaults: 32 workers with 8 MiB ranges. 1PORN defaults: 32 workers with 2 MiB ranges.
 - Per-range retries, exact Content-Range/byte-count checks, atomic finalization and cleanup of incomplete files.
 - Persistent SQLite job queue shared by individual and batch downloads.
+- Cross-site duplicate detection using normalized JAV catalogue codes (for example, `ABP-00123` and `ABP_00123` resolve to the same identity), so the same release found on Neporn and 1PORN is queued only once.
+- Existing queue history is backfilled with catalogue identities during the database migration; videos without a recognizable catalogue code retain site-specific ID/URL deduplication.
 - Automatic retries and recovery of interrupted jobs after a bot-process restart.
 - Scheduled watchlist scanning for saved Neporn and 1PORN pages; new videos enter the same queue. The scanner first builds a baseline of existing catalog entries so enabling auto mode does not enqueue the entire back-catalog.
 - Scanner runs every 15 minutes, checks up to two pages per saved source per cycle, and persists its pagination cursor.
