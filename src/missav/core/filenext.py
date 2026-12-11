@@ -19,7 +19,7 @@ API_BASE = "https://openfile.one/api/v1"
 SIMPLE_LIMIT = 25 * 1024 * 1024
 RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504, 524}
 MAX_RETRIES = 5
-_TOTAL_PARTS = max(1, min(12, int(os.getenv("FILENEXT_TOTAL_PART_WORKERS", "8"))))
+_TOTAL_PARTS = max(1, min(12, int(os.getenv("FILENEXT_TOTAL_PART_WORKERS", "12"))))
 _PART_SEMAPHORE = asyncio.Semaphore(_TOTAL_PARTS)
 ProgressCallback = Callable[[int, int], Awaitable[None] | None]
 
@@ -40,7 +40,7 @@ class FileNextUploader:
         self.api_key = (api_key if api_key is not None else os.getenv("FILENEXT_API_KEY", "")).strip()
         self.part_workers = max(
             1,
-            min(12, part_workers or int(os.getenv("FILENEXT_PART_WORKERS", "8"))),
+            min(12, part_workers or int(os.getenv("FILENEXT_PART_WORKERS", "12"))),
         )
         self.simple_limit = max(0, simple_limit)
         self.transport = transport
