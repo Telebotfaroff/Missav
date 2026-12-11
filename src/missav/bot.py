@@ -22,7 +22,7 @@ from missav.sites.neporn.adapter import NepornAdapter
 from missav.sites.oneporn.adapter import OnePornAdapter
 
 log = logging.getLogger(__name__)
-URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+URL_RE = re.compile(r"https?://\S+", re.IGNORECASEGNORECASE)
 
 
 class MediaBot:
@@ -1230,7 +1230,7 @@ class MediaBot:
                     errors += 1
                     continue
                 def quality_rank(item):
-                    match = re.search(r"(\d{3,4})\s*p", item.label, re.I)
+                    match = re.search(r"(\d{3,4})\s*p", item.label, re.IGNORECASE)
                     return int(match.group(1)) if match else 0
                 quality = max(detail.qualities, key=quality_rank)
                 _job, created = await self._enqueue_job(
