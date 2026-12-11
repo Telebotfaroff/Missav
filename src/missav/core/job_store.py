@@ -14,6 +14,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from missav.core.dedupe import content_dedupe_key
+
 ACTIVE_STATUSES = ("queued", "running")
 VALID_STATUSES = frozenset({"queued", "running", "completed", "failed", "cancelled"})
 
@@ -79,6 +81,7 @@ class JobStore:
                     kind TEXT NOT NULL,
                     source TEXT NOT NULL,
                     dedupe_key TEXT NOT NULL,
+                    content_key TEXT,
                     payload_json TEXT NOT NULL DEFAULT '{}',
                     status TEXT NOT NULL DEFAULT 'queued'
                         CHECK (status IN ('queued','running','completed','failed','cancelled')),
@@ -111,6 +114,31 @@ class JobStore:
                 );
                 """
             )
+            job_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(jobs)")
+            }
+            if "content_key" not in job_columns:
+                connection.execute("ALTER TABLE jobs ADD COLUMN content_key TEXT")
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_jobs_content_key "
+                "ON jobs(content_key, id DESC)"
+            )
+            # Backfill old jobs so duplicates from before this upgrade are recognized.
+            for row in connection.execute(
+                "SELECT id, payload_json FROM jobs WHERE content_key IS NULL"
+            ).fetchall():
+                try:
+                    payload = json.loads(row["payload_json"])
+                    video = payload.get("video", {})
+                    key = content_dedupe_key(video.get("title"), video.get("url"))
+                except (TypeError, json.JSONDecodeError, AttributeError):
+                    key = None
+                if key:
+                    connection.execute(
+                        "UPDATE jobs SET content_key = ? WHERE id = ?",
+                        (key, row["id"]),
+                    )
+
             columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(watch_sources)")
             }
@@ -156,6 +184,7 @@ class JobStore:
         kind: str,
         source: str,
         dedupe_key: str,
+        content_key: str | None = None,
         payload: dict[str, Any] | None = None,
         priority: int = 0,
         max_attempts: int = 3,
@@ -172,10 +201,11 @@ class JobStore:
             existing = connection.execute(
                 """
                 SELECT * FROM jobs
-                WHERE dedupe_key = ? AND status IN ('queued','running','completed')
+                WHERE (dedupe_key = ? OR (? IS NOT NULL AND content_key = ?))
+                  AND status IN ('queued','running','completed')
                 ORDER BY id DESC LIMIT 1
                 """,
-                (dedupe_key,),
+                (dedupe_key, content_key, content_key),
             ).fetchone()
             if existing is not None:
                 connection.commit()
@@ -185,11 +215,21 @@ class JobStore:
             cursor = connection.execute(
                 """
                 INSERT INTO jobs (
-                    kind, source, dedupe_key, payload_json, status, priority,
+                    kind, source, dedupe_key, content_key, payload_json, status, priority,
                     attempts, max_attempts, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?)
                 """,
-                (kind, source, dedupe_key, encoded_payload, int(priority), max_attempts, now, now),
+                (
+                    kind,
+                    source,
+                    dedupe_key,
+                    content_key,
+                    encoded_payload,
+                    int(priority),
+                    max_attempts,
+                    now,
+                    now,
+                ),
             )
             row = connection.execute(
                 "SELECT * FROM jobs WHERE id = ?", (cursor.lastrowid,)
