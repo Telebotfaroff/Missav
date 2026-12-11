@@ -198,8 +198,8 @@ class MediaBot:
 
         @self.app.on_message(filters.private & filters.command("cancelall"))
         async def cancel_all_handler(_client, message):
-            if not self._allowed(message.from_user.id):
-                return await message.reply_text("⛔ Access denied.")
+            if not self.owner_ids or message.from_user.id not in self.owner_ids:
+                return await message.reply_text("⛔ /cancelall is restricted to configured bot owners. Set OWNER_IDS first.")
 
             # Stop producers first so they cannot enqueue more jobs during cancellation.
             await asyncio.to_thread(self.job_store.set_automation_enabled, False)
@@ -1382,12 +1382,27 @@ class MediaBot:
                 f"📤 Delivered to Telegram channel.",
                 force=True,
             )
+        except asyncio.CancelledError:
+            log.info("Download/upload cancelled: %s", video.url)
+            try:
+                await asyncio.wait_for(
+                    status.edit_text(
+                        f"🛑 DOWNLOAD / UPLOAD CANCELLED\\n"
+                        f"━━━━━━━━━━━━━━━━━━\\n"
+                        f"🎬 {video.title}\\n"
+                        "Stopped by /cancelall. Temporary files are being cleaned."
+                    ),
+                    timeout=3.0,
+                )
+            except Exception:
+                pass
+            raise
         except Exception as exc:
             log.exception("Download/upload failed")
             await edit_status(
-                f"❌ TRANSFER FAILED\n"
-                f"━━━━━━━━━━━━━━━━━━\n"
-                f"🎬 {video.title}\n"
+                f"❌ TRANSFER FAILED\\n"
+                f"━━━━━━━━━━━━━━━━━━\\n"
+                f"🎬 {video.title}\\n"
                 f"⚠️ {type(exc).__name__}: {str(exc)[:500]}",
                 force=True,
             )
