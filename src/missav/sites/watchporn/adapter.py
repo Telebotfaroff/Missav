@@ -13,7 +13,7 @@ from missav.core.models import SearchPage, Video, VideoQuality
 from missav.sites.base import SiteAdapter
 
 _ALLOWED_HOSTS = {"watchporn.to", "www.watchporn.to"}
-_VIDEO_PATH = re.compile(r"/video/(\d+)(?:/|$)", re.IGNORECASE)
+_VIDEO_PATH = re.compile(r"/video/(\d+)(?:/|$)", re.IGNORECASEGNORECASE)
 
 
 def _checked_url(value: str, base: str) -> str:
@@ -38,7 +38,7 @@ def _text(node: Tag | None) -> str:
 
 def _quality_label(url: str, context: str = "") -> str:
     combined = url + " " + context
-    match = re.search(r"(2160|1440|1080|960|720|540|480|360|240)\s*p?", combined, re.I)
+    match = re.search(r"(2160|1440|1080|960|720|540|480|360|240)\s*p?", combined, re.IGNORECASE)
     return f"{match.group(1)}p" if match else "Original"
 
 
@@ -48,7 +48,7 @@ def _extract_qualities(soup: BeautifulSoup, page_url: str) -> tuple[VideoQuality
 
     def add(raw: str, label: str = "", context: str = "") -> None:
         raw = raw.replace("\\/", "/").replace("&amp;", "&").strip().strip("\\\"' ")
-        if not raw or not re.search(r"\.mp4(?:[?#]|$)", raw, re.I):
+        if not raw or not re.search(r"\.mp4(?:[?#]|$)", raw, re.IGNORECASE):
             return
         try:
             absolute = _media_url(raw, page_url)
@@ -76,9 +76,9 @@ def _extract_qualities(soup: BeautifulSoup, page_url: str) -> tuple[VideoQuality
         if not raw:
             continue
         normalized = raw.replace("\\/", "/").replace("\u0026", "&").replace("&amp;", "&")
-        for match in re.finditer(r"""https?://[^\s"'<>\\]+?\.mp4(?:\?[^\s"'<>\\]*)?""", normalized, re.I):
+        for match in re.finditer(r"""https?://[^\s"'<>\\]+?\.mp4(?:\?[^\s"'<>\\]*)?""", normalized, re.IGNORECASE):
             context = normalized[match.start():min(len(normalized), match.end() + 180)]
-            label = re.search(r"""(?:label|quality|res|resolution)\s*[:=]\s*['"]?((?:2160|1440|1080|960|720|540|480|360|240)p?)""", context, re.I)
+            label = re.search(r"""(?:label|quality|res|resolution)\s*[:=]\s*['"]?((?:2160|1440|1080|960|720|540|480|360|240)p?)""", context, re.IGNORECASE)
             add(match.group(0), label.group(1) if label else "", context)
 
     if len(found) > 1:
@@ -167,12 +167,12 @@ class WatchPornAdapter(SiteAdapter):
                         return candidate
 
         pattern = r"(?:[?&](?:page|paged|p|pageno)=|/page/)(\d+)"
-        current = re.search(pattern, page_url, re.I)
+        current = re.search(pattern, page_url, re.IGNORECASE)
         current_page = int(current.group(1)) if current else 1
         candidates: list[tuple[int, str]] = []
         for node in soup.select('.pagination a[href], .page-numbers[href], nav[aria-label*="pagination" i] a[href], [class*="pagination" i] a[href]'):
             href = str(node.get("href") or "")
-            match = re.search(pattern, href, re.I)
+            match = re.search(pattern, href, re.IGNORECASE)
             label = _text(node)
             number = int(match.group(1)) if match else int(label) if label.isdigit() else 0
             if number > current_page:
