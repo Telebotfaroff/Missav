@@ -135,7 +135,7 @@ class MediaBot:
                 )
                 if job.last_error and job.status == "failed":
                     lines.append(f"   Error: {job.last_error[:120]}")
-            await message.reply_text("\\n".join(lines))
+            await message.reply_text("\n".join(lines))
 
         @self.app.on_message(filters.private & filters.command("sites"))
         async def sites_handler(_client, message):
@@ -178,7 +178,7 @@ class MediaBot:
             ]
             await query.answer()
             await query.message.edit_text(
-                f"⚙️ **Default search site**\\nCurrent: **{self._site_label(current)}**\\n\\n"
+                f"⚙️ **Default search site**\nCurrent: **{self._site_label(current)}**\n\n"
                 "Choose which website(s) plain-text searches should use by default:",
                 reply_markup=InlineKeyboardMarkup(buttons),
             )
@@ -608,10 +608,10 @@ class MediaBot:
 
         self._queue_wakeup.set()
         await status.edit_text(
-            f"📦 **Batch added to queue**\\n"
-            f"➕ New jobs: {added}\\n"
-            f"♻️ Already queued/completed: {duplicates}\\n"
-            f"⚠️ Could not add: {failed}\\n\\n"
+            f"📦 **Batch added to queue**\n"
+            f"➕ New jobs: {added}\n"
+            f"♻️ Already queued/completed: {duplicates}\n"
+            f"⚠️ Could not add: {failed}\n\n"
             "Use /queue to monitor progress."
         )
 
@@ -699,10 +699,10 @@ class MediaBot:
                 f"♻️ This video is already **{job.status}** in the queue. Job ID: #{job.id}"
             )
         await message.reply_text(
-            f"📥 **Added to download queue**\\n"
-            f"🎬 {video.title}\\n"
-            f"🌐 {video.site.upper()} · {quality.label}\\n"
-            f"🆔 Job: #{job.id}\\n"
+            f"📥 **Added to download queue**\n"
+            f"🎬 {video.title}\n"
+            f"🌐 {video.site.upper()} · {quality.label}\n"
+            f"🆔 Job: #{job.id}\n"
             "Use /queue to monitor it."
         )
 
@@ -722,8 +722,8 @@ class MediaBot:
                 status = await self.app.send_message(
                     chat_id=job.payload["chat_id"],
                     text=(
-                        f"📥 **Processing job #{job.id}**\\n"
-                        f"🎬 {video.title}\\n"
+                        f"📥 **Processing job #{job.id}**\n"
+                        f"🎬 {video.title}\n"
                         f"🌐 {video.site.upper()} · {quality.label}"
                     ),
                 )
