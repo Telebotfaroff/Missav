@@ -1836,6 +1836,16 @@ class MediaBot:
         match = re.search(r"(\d{3,4})\s*p", quality.label, re.IGNORECASE)
         return int(match.group(1)) if match else 0
 
+    async def _edit_model_status(self, status, text: str) -> bool:
+        """Treat Telegram's unchanged-message response as a harmless no-op."""
+        try:
+            await status.edit_text(text)
+            return True
+        except Exception as exc:
+            if type(exc).__name__ == "MessageNotModified":
+                return False
+            raise
+
     async def _wait_for_model_jobs(self, job_ids: set[int], status, model_name: str) -> tuple[int, int]:
         completed = failed = 0
         pending = set(job_ids)
@@ -1851,11 +1861,12 @@ class MediaBot:
                         failed += 1
             now = time.monotonic()
             if now - last_update >= 10:
-                await status.edit_text(
-                    f"🎬 **MODEL IN PROGRESS**\n"
-                    f"👤 {model_name}\n"
-                    f"⏳ Waiting for Telegram queue\n"
-                    f"✅ Completed: {completed} · ⏳ Remaining: {len(pending)} · ❌ Failed: {failed}\n"
+                await self._edit_model_status(
+                    status,
+                    f"🎬 **MODEL IN PROGRESS**\\n"
+                    f"👤 {model_name}\\n"
+                    f"⏳ Waiting for Telegram queue\\n"
+                    f"✅ Completed: {completed} · ⏳ Remaining: {len(pending)} · ❌ Failed: {failed}\\n"
                     "Use /dlstop to finish this model and stop before the next one."
                 )
                 last_update = now
@@ -1868,14 +1879,14 @@ class MediaBot:
         total_models = total_videos = total_failed = 0
         try:
             if not self._has_delivery_destination():
-                return await status.edit_text("⚙️ Configure the selected upload destination in /upload first.")
+                return await self._edit_model_status(status, "⚙️ Configure the selected upload destination in /upload first.")
             models = await self._discover_model_profiles(site)
             if not models:
-                return await status.edit_text(
+                return await self._edit_model_status(status, 
                     f"❌ No model profiles were discovered from {self.registry.get(site).base_url}models/."
                 )
             random.shuffle(models)
-            await status.edit_text(
+            await self._edit_model_status(status, 
                 f"🎲 **{site.upper()} MODEL RUN**\n"
                 f"👥 Discovered: {len(models)} profiles\n"
                 "Order randomized. Each model’s videos will finish uploading before the next model starts."
@@ -1925,7 +1936,7 @@ class MediaBot:
                     total_videos += completed
                     total_failed += failed
                 total_failed += model_errors
-                await status.edit_text(
+                await self._edit_model_status(status, 
                     f"{'🛑' if self._model_run_stop.is_set() else '✅'} **MODEL FINISHED · {model_index}/{len(models)}**\n"
                     f"👤 {model_name}\n"
                     f"📚 Pages scanned: {page_count} · Videos found: {len(seen_videos)}\n"
@@ -1936,7 +1947,7 @@ class MediaBot:
                     break
 
             ending = "Stopped after current model." if self._model_run_stop.is_set() else "All discovered models processed."
-            await status.edit_text(
+            await self._edit_model_status(status, 
                 f"🏁 **{site.upper()} RANDOM-MODEL RUN FINISHED**\n"
                 f"👥 Models processed: {total_models}/{len(models)}\n"
                 f"✅ Completed uploads: {total_videos}\n"
@@ -1947,7 +1958,7 @@ class MediaBot:
             raise
         except Exception as exc:
             log.exception("Random model run failed for %s", site)
-            await status.edit_text(f"❌ Random-model run failed: {type(exc).__name__}: {str(exc)[:350]}")
+            await self._edit_model_status(status, f"❌ Random-model run failed: {type(exc).__name__}: {str(exc)[:350]}")
         finally:
             self._model_run_stop.clear()
 
