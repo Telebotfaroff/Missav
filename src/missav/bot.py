@@ -52,7 +52,9 @@ class MediaBot:
         self._pending_searches: dict[str, tuple[int, str]] = {}
         self.job_store = JobStore(self.download_dir / "jobs.sqlite3")
         self._queue_wakeup = asyncio.Event()
+        self._scanner_wakeup = asyncio.Event()
         self._queue_worker_task: asyncio.Task | None = None
+        self._scanner_task: asyncio.Task | None = None
         self._settings_path = self.download_dir / "bot-settings.json"
         self._user_settings = self._load_user_settings()
         self.app = Client(
@@ -109,6 +111,8 @@ class MediaBot:
                  InlineKeyboardButton("🌐 Sites", callback_data="sites")],
                 [InlineKeyboardButton("⚙️ Search site settings", callback_data="site_settings")],
                 [InlineKeyboardButton("📋 Download queue", callback_data="queue")],
+                [InlineKeyboardButton("👁 Saved pages", callback_data="watches"),
+                 InlineKeyboardButton("🤖 Auto scan", callback_data="auto")],
                 [InlineKeyboardButton("📥 Downloads help", callback_data="help:downloads")],
             ])
             await message.reply_text(
@@ -156,6 +160,100 @@ class MediaBot:
                 lines.append(f"#{job.id} · {job.status.upper()} · {job.source[:65]}")
             lines.append("\nUse /queue to refresh this view.")
             await query.message.edit_text("\n".join(lines))
+
+        @self.app.on_message(filters.private & filters.command("watch"))
+        async def watch_handler(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+            parts = (message.text or "").split(maxsplit=1)
+            if len(parts) != 2:
+                return await message.reply_text(
+                    "Usage: /watch https://neporn.com/model/... or a 1PORN listing URL"
+                )
+            url = parts[1].strip()
+            parsed = urlparse(url)
+            host = (parsed.hostname or "").lower()
+            site = (
+                "neporn" if host == "neporn.com"
+                else "1porn" if host in {"1porn.tv", "www.1porn.tv"}
+                else None
+            )
+            if not site or parsed.scheme != "https":
+                return await message.reply_text("Only HTTPS Neporn and 1PORN listing URLs can be watched.")
+            try:
+                page = await self.registry.get(site).list_page(url)
+                if not page.items:
+                    return await message.reply_text("No videos found. Check the page URL before saving it.")
+                watch, created = await asyncio.to_thread(
+                    self.job_store.add_watch,
+                    site=site,
+                    url=url,
+                    owner_id=message.from_user.id,
+                )
+                self._scanner_wakeup.set()
+                await message.reply_text(
+                    f"{'✅ Saved' if created else '♻️ Already watching'} page #{watch.id}.\\n"
+                    f"🌐 {site.upper()} · {len(page.items)} videos currently visible.\\n"
+                    "Use /auto on to enable scheduled scanning, and /watches to manage saved pages."
+                )
+            except Exception as exc:
+                log.exception("Watch page validation failed")
+                await message.reply_text(f"Could not validate this page: {type(exc).__name__}: {exc}")
+
+        @self.app.on_message(filters.private & filters.command("watches"))
+        async def watches_handler(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+            watches = await asyncio.to_thread(
+                self.job_store.list_watches, owner_id=message.from_user.id
+            )
+            if not watches:
+                return await message.reply_text("No saved pages. Add one with /watch URL.")
+            lines = ["👁 **SAVED PAGES**"]
+            for watch in watches:
+                lines.append(
+                    f"#{watch.id} · {watch.site.upper()} · "
+                    f"{'scanned' if watch.last_scanned_at else 'waiting for first scan'}\\n"
+                    f"{watch.url}"
+                )
+            lines.append("\\nRemove a page with /unwatch ID.")
+            await message.reply_text("\\n".join(lines), disable_web_page_preview=True)
+
+        @self.app.on_message(filters.private & filters.command("unwatch"))
+        async def unwatch_handler(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+            parts = (message.text or "").split(maxsplit=1)
+            if len(parts) != 2 or not parts[1].isdigit():
+                return await message.reply_text("Usage: /unwatch ID")
+            removed = await asyncio.to_thread(
+                self.job_store.remove_watch,
+                int(parts[1]),
+                owner_id=message.from_user.id,
+            )
+            await message.reply_text("🗑 Saved page removed." if removed else "Page ID not found in your watchlist.")
+
+        @self.app.on_message(filters.private & filters.command("auto"))
+        async def auto_handler(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+            parts = (message.text or "").split(maxsplit=1)
+            action = parts[1].strip().lower() if len(parts) == 2 else "status"
+            if action not in {"on", "off", "status"}:
+                return await message.reply_text("Usage: /auto on, /auto off, or /auto status")
+            if action in {"on", "off"}:
+                enabled = action == "on"
+                await asyncio.to_thread(self.job_store.set_automation_enabled, enabled)
+                if enabled:
+                    self._scanner_wakeup.set()
+            else:
+                enabled = await asyncio.to_thread(self.job_store.automation_enabled)
+            watches = await asyncio.to_thread(self.job_store.list_watches)
+            await message.reply_text(
+                f"🤖 **Automatic scanning: {'ON' if enabled else 'OFF'}**\\n"
+                f"👁 Saved pages: {len(watches)}\\n"
+                "Scan interval: 15 minutes · Maximum 2 pages per saved source per cycle."
+            )
 
         @self.app.on_message(filters.private & filters.command("sites"))
         async def sites_handler(_client, message):
@@ -240,7 +338,7 @@ class MediaBot:
                 "• Use /queue to monitor queued, active, completed and failed jobs."
             )
 
-        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "sites", "site", "queue"]))
+        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "sites", "site", "queue", "watch", "watches", "unwatch", "auto"]))
         async def text_handler(_client, message):
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
@@ -1007,6 +1105,102 @@ class MediaBot:
             target.unlink(missing_ok=True)
             thumbnail_path.unlink(missing_ok=True)
 
+    async def _auto_scanner_loop(self) -> None:
+        interval_seconds = 15 * 60
+        while True:
+            try:
+                enabled = await asyncio.to_thread(self.job_store.automation_enabled)
+                if enabled and self.upload_chat_id is not None:
+                    watches = await asyncio.to_thread(
+                        self.job_store.due_watches,
+                        interval_seconds=interval_seconds,
+                        limit=30,
+                    )
+                    for watch in watches:
+                        try:
+                            added, duplicates, errors, cursor = await self._scan_watch(watch)
+                            await asyncio.to_thread(
+                                self.job_store.mark_watch_scanned,
+                                watch.id,
+                                cursor_url=cursor,
+                            )
+                            if added or errors:
+                                await self.app.send_message(
+                                    chat_id=watch.owner_id,
+                                    text=(
+                                        f"🤖 **AUTO SCAN · PAGE #{watch.id}**\\n"
+                                        f"➕ New videos queued: {added}\\n"
+                                        f"♻️ Already known: {duplicates}\\n"
+                                        f"⚠️ Could not inspect: {errors}\\n"
+                                        "Use /queue to monitor downloads."
+                                    ),
+                                )
+                        except Exception:
+                            log.exception("Automatic scan failed for watch #%s", watch.id)
+                            await asyncio.to_thread(
+                                self.job_store.mark_watch_scanned,
+                                watch.id,
+                                cursor_url=watch.cursor_url,
+                            )
+                elif enabled and self.upload_chat_id is None:
+                    log.warning("Auto scanner is enabled but UPLOAD_CHAT_ID is not configured")
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Auto scanner cycle failed")
+
+            self._scanner_wakeup.clear()
+            try:
+                await asyncio.wait_for(self._scanner_wakeup.wait(), timeout=60.0)
+            except TimeoutError:
+                pass
+
+    async def _scan_watch(self, watch) -> tuple[int, int, int, str | None]:
+        adapter = self.registry.get(watch.site)
+        root = await adapter.list_page(watch.url)
+        pages = [root]
+        next_url = watch.cursor_url or root.next_url
+        if next_url and next_url != watch.url:
+            second = await adapter.list_page(next_url)
+            pages.append(second)
+            cursor = second.next_url
+        else:
+            cursor = None
+
+        videos = []
+        seen = set()
+        for page in pages:
+            for video in page.items:
+                identity = video.video_id or video.url
+                if identity not in seen:
+                    seen.add(identity)
+                    videos.append(video)
+
+        added = duplicates = errors = 0
+        for card in videos:
+            try:
+                detail = await adapter.get_video(card.url)
+                if not detail.qualities:
+                    errors += 1
+                    continue
+                def quality_rank(item):
+                    match = re.search(r"(\\d{3,4})\\s*p", item.label, re.I)
+                    return int(match.group(1)) if match else 0
+                quality = max(detail.qualities, key=quality_rank)
+                _job, created = await self._enqueue_job(
+                    detail,
+                    quality,
+                    chat_id=watch.owner_id,
+                )
+                if created:
+                    added += 1
+                else:
+                    duplicates += 1
+            except Exception:
+                errors += 1
+                log.exception("Auto scanner could not inspect video %s", card.url)
+        return added, duplicates, errors, cursor
+
     async def run(self) -> None:
         try:
             await self.app.start()
@@ -1017,9 +1211,19 @@ class MediaBot:
                 self._process_queue(),
                 name="missav-download-queue",
             )
+            self._scanner_task = asyncio.create_task(
+                self._auto_scanner_loop(),
+                name="missav-auto-scanner",
+            )
             log.info("Missav bot started; sites=%s", ", ".join(self.registry.list_sites()))
             await asyncio.Event().wait()
         finally:
+            if self._scanner_task:
+                self._scanner_task.cancel()
+                try:
+                    await self._scanner_task
+                except asyncio.CancelledError:
+                    pass
             if self._queue_worker_task:
                 self._queue_worker_task.cancel()
                 try:
