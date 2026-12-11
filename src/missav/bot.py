@@ -1694,8 +1694,15 @@ class MediaBot:
                 share_url = result["share_url"]
                 outcomes.append("FileNext")
                 await update_upload_status("FileNext", "📨 Upload complete · posting link…", force=True)
-                # Plain text avoids WZGram parse-mode incompatibilities; Telegram auto-detects the URL.
-                link_caption = f"☁️ {video.title}\n\n🔗 {share_url}"
+                # WZGram/Pyrogram default Markdown parse mode renders the branded FileNext card.
+                safe_caption_title = re.sub(r"([_*`\[]) ", r"\\\1 ", video.title)
+                safe_caption_title = re.sub(r"([_*`\[\]])", r"\\\1", video.title)
+                link_caption = (
+                    "☁️ **[DEVX](https://t.me/lokidevx)** **· FILENEXT VIDEO**\n\n"
+                    f"🎬 **{safe_caption_title}**\n"
+                    f"⏱ {duration_text}\n\n"
+                    f"🔗 {share_url}"
+                )
                 try:
                     if filenext_thumb_arg:
                         try:
