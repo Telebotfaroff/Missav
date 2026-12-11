@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import logging
 import os
+from urllib.parse import quote
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -161,7 +162,7 @@ class FileNextUploader:
             raise FileNextError("FileNext returned an invalid multipart upload session.")
 
         stored = upload if "uploaded_parts" in upload else await self._json(
-            client, "/uploads/" + httpx.URL(upload_id).raw_path.decode("ascii", "ignore")
+            client, "/uploads/" + quote(upload_id, safe="")
         )
         existing = stored.get("uploaded_parts") or upload.get("uploaded_parts") or []
         completed = {int(item.get("part_number", 0)) for item in existing}
@@ -177,7 +178,7 @@ class FileNextUploader:
         for offset in range(0, len(missing), 20):
             refreshed = await self._json(
                 client,
-                f"/uploads/{upload_id}/parts",
+                f"/uploads/{quote(upload_id, safe="")}/parts",
                 method="POST",
                 body={"part_numbers": missing[offset : offset + 20]},
             )
@@ -270,7 +271,7 @@ class FileNextUploader:
 
         return await self._json(
             client,
-            f"/uploads/{upload_id}/complete",
+            f"/uploads/{quote(upload_id, safe="")}/complete",
             method="POST",
             timeout=300,
         )
