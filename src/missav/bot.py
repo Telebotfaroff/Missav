@@ -154,8 +154,8 @@ class MediaBot:
             ]
             for job in jobs:
                 lines.append(f"#{job.id} · {job.status.upper()} · {job.source[:65]}")
-            lines.append("\\nUse /queue to refresh this view.")
-            await query.message.edit_text("\\n".join(lines))
+            lines.append("\nUse /queue to refresh this view.")
+            await query.message.edit_text("\n".join(lines))
 
         @self.app.on_message(filters.private & filters.command("sites"))
         async def sites_handler(_client, message):
@@ -236,7 +236,7 @@ class MediaBot:
                 "• Use /site to set your personal default search site.\n"
                 "• Send a video URL for one video.\n"
                 "• Send a model/channel/category/listing URL for a batch.\n"
-                "• Choose a result, then choose its quality.\\n"
+                "• Choose a result, then choose its quality.\n"
                 "• Use /queue to monitor queued, active, completed and failed jobs."
             )
 
