@@ -175,7 +175,7 @@ class MediaBot:
             "/auto off — Pause automatic scanning",
         ]
         if owner:
-            lines.extend(["", "**🛑 Owner controls**", "/cancelall — Cancel active and queued jobs, stop model runs, pause scanning"])
+            lines.extend(["", "**🛑 Owner controls**", "/cancel — Cancel active and queued jobs, stop model runs, pause scanning"])
         lines.extend(["", "**Quick use**", "• Search: send a title or keyword.", "• Single download: send a video URL.", "• Batch download: send a people, collection, category or listing URL.", "• Upload destination: configure it with /upload."])
         text = "\n".join(lines)
         if edit:
@@ -248,7 +248,7 @@ class MediaBot:
             self._model_run_stop.set()
             await message.reply_text("🛑 Stop requested. The current model will finish its queued videos; no next model will be started.")
 
-        @self.app.on_message(filters.private & filters.command("cancelall"))
+        @self.app.on_message(filters.private & filters.command(["cancel", "cancelall"]))
         async def cancel_all_handler(_client, message):
             if not self.owner_ids or message.from_user.id not in self.owner_ids:
                 return await message.reply_text("⛔ /cancelall is restricted to configured bot owners. Set OWNER_IDS first.")
@@ -1189,7 +1189,7 @@ class MediaBot:
                         self.job_store.set_status,
                         job.id,
                         "cancelled",
-                        error="Cancelled by /cancelall",
+                        error="Cancelled by /cancel",
                     )
                     self._active_job_id = None
                     self._cancel_current_job = False
@@ -1442,7 +1442,7 @@ class MediaBot:
                         f"🛑 DOWNLOAD / UPLOAD CANCELLED\n"
                         f"━━━━━━━━━━━━━━━━━━\n"
                         f"🎬 {video.title}\n"
-                        "Stopped by /cancelall. Temporary files are being cleaned."
+                        "Stopped by /cancel. Temporary files are being cleaned."
                     ),
                     timeout=3.0,
                 )
@@ -1782,7 +1782,8 @@ class MediaBot:
                     BotCommand("dl1p", "Random 1PORN model downloads"),
                     BotCommand("dlne", "Random Neporn model downloads"),
                     BotCommand("dlstop", "Stop the current model run"),
-                    BotCommand("cancelall", "Owner: cancel all active and queued jobs"),
+                    BotCommand("cancel", "Owner: cancel all active and queued jobs"),
+                    BotCommand("cancelall", "Alias for /cancel"),
                 ])
                 log.info("Telegram command menu registered")
             except Exception:
