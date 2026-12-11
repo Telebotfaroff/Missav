@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 from wzgram import Client, filters
 from wzgram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from missav.core.dedupe import content_dedupe_key
+from missav.core.dedupe import media_identity_key
 from missav.core.http import HttpClient
 from missav.core.job_store import Job, JobStore
 from missav.core.models import SearchPage, Video, VideoQuality
@@ -136,7 +136,7 @@ class MediaBot:
             ])
             await message.reply_text(
                 "🎬 **MEDIA BOT**\n\nSearch Neporn and 1PORN, or send a supported "
-                "video, model, studio, category or listing URL to start downloading.",
+                "media, people, collection, category or listing URL to start downloading.",
                 reply_markup=keyboard,
             )
 
@@ -187,7 +187,7 @@ class MediaBot:
             parts = (message.text or "").split(maxsplit=1)
             if len(parts) != 2:
                 return await message.reply_text(
-                    "Usage: /watch https://neporn.com/model/... or a 1PORN listing URL"
+                    "Usage: /watch followed by a supported source listing URL"
                 )
             url = parts[1].strip()
             parsed = urlparse(url)
@@ -398,7 +398,7 @@ class MediaBot:
                 "• Send a search phrase, then choose Neporn, 1PORN, Both, or your saved default.\n"
                 "• Use /site to set your personal default search site.\n"
                 "• Send a video URL for one video.\n"
-                "• Send a model/channel/category/listing URL for a batch.\n"
+                "• Send a people/collection/category/listing URL for a batch.\n"
                 "• Choose a result, then choose its quality.\n"
                 "• Use /queue to monitor queued, active, completed and failed jobs."
             )
@@ -476,7 +476,7 @@ class MediaBot:
                 ]
                 await query.message.reply_text(
                     f"🎬 **{detail.title}**\n🌐 {detail.site}\n"
-                    f"🎭 {', '.join(detail.models) if detail.models else 'Model details unavailable'}\n"
+                    f"🎭 {', '.join(detail.people) if detail.models else 'No people metadata'}\n"
                     "Choose quality:",
                     reply_markup=InlineKeyboardMarkup(buttons),
                 )
@@ -655,10 +655,10 @@ class MediaBot:
         if not hasattr(adapter, "list_page"):
             return await message.reply_text("This page type is not supported by the site adapter yet.")
         path_parts = {part for part in path.split("/") if part}
-        if path_parts & {"model", "models"}:
-            listing_type = "model"
-        elif path_parts & {"channel", "channels", "studio", "studios", "site", "sites"}:
-            listing_type = "channel/site"
+        if path_parts & {"model", "models", "performer", "performers", "people"}:
+            listing_type = "people"
+        elif path_parts & {"channel", "channels", "studio", "studios", "site", "sites", "collection", "collections"}:
+            listing_type = "collection"
         else:
             listing_type = "listing"
         status = await message.reply_text(
@@ -809,9 +809,10 @@ class MediaBot:
                 "url": video.url,
                 "thumbnail": video.thumbnail,
                 "duration_seconds": video.duration_seconds,
-                "models": list(video.models),
+                "people": list(video.people),
                 "categories": list(video.categories),
                 "metadata": video.metadata,
+                "content_identity": video.content_identity,
             },
             "quality": {
                 "label": quality.label,
@@ -833,7 +834,8 @@ class MediaBot:
             url=raw_video["url"],
             thumbnail=raw_video.get("thumbnail"),
             duration_seconds=raw_video.get("duration_seconds"),
-            models=tuple(raw_video.get("models") or ()),
+            people=tuple(raw_video.get("people") or raw_video.get("models") or ()),
+            content_identity=raw_video.get("content_identity"),
             categories=tuple(raw_video.get("categories") or ()),
             qualities=(),
             metadata=raw_video.get("metadata") or {},
@@ -861,7 +863,7 @@ class MediaBot:
             kind="download_upload",
             source=video.url,
             dedupe_key=f"{video.site}:{identity}",
-            content_key=content_dedupe_key(video.title, video.url),
+            content_key=media_identity_key(video.content_identity),
             payload={"chat_id": chat_id, **payload},
             max_attempts=3,
         )
