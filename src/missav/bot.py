@@ -1410,7 +1410,7 @@ class MediaBot:
 
     @staticmethod
     def _quality_rank(quality: VideoQuality) -> int:
-        match = re.search(r"(\\d{3,4})\\s*p", quality.label, re.IGNORECASE)
+        match = re.search(r"(\d{3,4})\s*p", quality.label, re.IGNORECASE)
         return int(match.group(1)) if match else 0
 
     async def _wait_for_model_jobs(self, job_ids: set[int], status, model_name: str) -> tuple[int, int]:
