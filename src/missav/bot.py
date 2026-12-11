@@ -192,8 +192,8 @@ class MediaBot:
                 )
                 self._scanner_wakeup.set()
                 await message.reply_text(
-                    f"{'✅ Saved' if created else '♻️ Already watching'} page #{watch.id}.\\n"
-                    f"🌐 {site.upper()} · {len(page.items)} videos currently visible.\\n"
+                    f"{'✅ Saved' if created else '♻️ Already watching'} page #{watch.id}.\n"
+                    f"🌐 {site.upper()} · {len(page.items)} videos currently visible.\n"
                     "Use /auto on to enable scheduled scanning, and /watches to manage saved pages."
                 )
             except Exception as exc:
@@ -213,11 +213,11 @@ class MediaBot:
             for watch in watches:
                 lines.append(
                     f"#{watch.id} · {watch.site.upper()} · "
-                    f"{'scanned' if watch.last_scanned_at else 'waiting for first scan'}\\n"
+                    f"{'scanned' if watch.last_scanned_at else 'waiting for first scan'}\n"
                     f"{watch.url}"
                 )
-            lines.append("\\nRemove a page with /unwatch ID.")
-            await message.reply_text("\\n".join(lines), disable_web_page_preview=True)
+            lines.append("\nRemove a page with /unwatch ID.")
+            await message.reply_text("\n".join(lines), disable_web_page_preview=True)
 
         @self.app.on_message(filters.private & filters.command("unwatch"))
         async def unwatch_handler(_client, message):
@@ -250,8 +250,8 @@ class MediaBot:
                 enabled = await asyncio.to_thread(self.job_store.automation_enabled)
             watches = await asyncio.to_thread(self.job_store.list_watches)
             await message.reply_text(
-                f"🤖 **Automatic scanning: {'ON' if enabled else 'OFF'}**\\n"
-                f"👁 Saved pages: {len(watches)}\\n"
+                f"🤖 **Automatic scanning: {'ON' if enabled else 'OFF'}**\n"
+                f"👁 Saved pages: {len(watches)}\n"
                 "Scan interval: 15 minutes · Maximum 2 pages per saved source per cycle."
             )
 
@@ -1128,10 +1128,10 @@ class MediaBot:
                                 await self.app.send_message(
                                     chat_id=watch.owner_id,
                                     text=(
-                                        f"🤖 **AUTO SCAN · PAGE #{watch.id}**\\n"
-                                        f"➕ New videos queued: {added}\\n"
-                                        f"♻️ Already known: {duplicates}\\n"
-                                        f"⚠️ Could not inspect: {errors}\\n"
+                                        f"🤖 **AUTO SCAN · PAGE #{watch.id}**\n"
+                                        f"➕ New videos queued: {added}\n"
+                                        f"♻️ Already known: {duplicates}\n"
+                                        f"⚠️ Could not inspect: {errors}\n"
                                         "Use /queue to monitor downloads."
                                     ),
                                 )
@@ -1184,7 +1184,7 @@ class MediaBot:
                     errors += 1
                     continue
                 def quality_rank(item):
-                    match = re.search(r"(\\d{3,4})\\s*p", item.label, re.I)
+                    match = re.search(r"(\d{3,4})\s*p", item.label, re.I)
                     return int(match.group(1)) if match else 0
                 quality = max(detail.qualities, key=quality_rank)
                 _job, created = await self._enqueue_job(
