@@ -413,7 +413,7 @@ class MediaBot:
                 pending_page = self._pages.get(pending_token)
                 if not pending_page:
                     self._pending_batch_counts.pop(message.from_user.id, None)
-                    return await message.reply_text("That batch expired. Send the model page URL again.")
+                    return await message.reply_text("That batch expired. Send the source page URL again.")
                 maximum = len(pending_page.items)
                 if not text.isdigit() or not 1 <= int(text) <= maximum:
                     return await message.reply_text(f"Send a number from 1 to {maximum}.")
