@@ -339,6 +339,7 @@ class JobStore:
                 id=row["id"], site=row["site"], url=row["url"],
                 owner_id=row["owner_id"], created_at=row["created_at"],
                 last_scanned_at=row["last_scanned_at"], cursor_url=row["cursor_url"],
+                baseline_complete=bool(row["baseline_complete"]),
             )
             for row in rows
         ]
