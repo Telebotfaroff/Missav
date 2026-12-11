@@ -1724,15 +1724,23 @@ class MediaBot:
                     await update_upload_status("FileNext", "✅ Upload and link post complete", force=True)
 
             tasks = []
+            task_services = []
             if destination in {"telegram", "both"}:
                 tasks.append(upload_telegram())
+                task_services.append("Telegram")
             if destination in {"filenext", "both"}:
                 tasks.append(upload_filenext())
+                task_services.append("FileNext")
             results = await asyncio.gather(*tasks, return_exceptions=True)
-            for result in results:
+            for service, result in zip(task_services, results):
                 if isinstance(result, BaseException):
-                    failures.append(f"{type(result).__name__}: {result}")
-                    log.error("One delivery destination failed: %s", result)
+                    failures.append(f"{service}: {type(result).__name__}: {result}")
+                    await update_upload_status(
+                        service,
+                        f"❌ Failed: {type(result).__name__}",
+                        force=True,
+                    )
+                    log.error("%s delivery failed: %s", service, result)
             if not outcomes:
                 raise RuntimeError("All upload destinations failed: " + " | ".join(failures))
             delivery_text = "Delivered to " + " + ".join(outcomes)
