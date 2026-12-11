@@ -28,3 +28,17 @@ def test_extract_model_profiles_supports_neporn_and_deduplicates():
     profiles = extract_model_profiles(html, "https://neporn.com/models/", "neporn")
 
     assert profiles == [("https://neporn.com/models/aften-opal/", "Aften Opal")]
+
+
+def test_extract_model_profiles_supports_watchporn_directory():
+    html = """
+    <a href="/models/">Pornstars</a>
+    <a href="/models/penny-barber/">Penny Barber</a>
+    <a href="/models/cory-chase/">Cory Chase</a>
+    <a href="https://example.com/models/outside/">External</a>
+    """
+    profiles = extract_model_profiles(html, "https://watchporn.to/models/", "watchporn")
+    assert profiles == [
+        ("https://watchporn.to/models/penny-barber/", "Penny Barber"),
+        ("https://watchporn.to/models/cory-chase/", "Cory Chase"),
+    ]
