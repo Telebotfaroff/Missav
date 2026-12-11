@@ -28,7 +28,9 @@ Each site has its own adapter. The bot does not register or query any other webs
 - Scanner runs every 15 minutes, checks up to two pages per saved source per cycle, and persists its pagination cursor.
 - Random model-directory runs for Neporn and 1PORN: profile order is shuffled, videos are queued one model at a time, and the workflow waits for that model's queued Telegram uploads to reach a terminal state before moving on. Source-scoped duplicate protection remains active.
 - Download progress and Telegram upload through WZGram.
-- Interactive `/upload` settings and a home-screen button to add, change or remove the shared upload channel; the selection persists in `bot-settings.json` and is included in Telegram state backups.
+- FileNext upload using the same OpenFile API as BEGG: simple upload for small files, resumable multipart upload for larger files, signed-part URL refresh, retries and parallel part workers.
+- Interactive `/upload` settings choose Telegram, FileNext or Both. FileNext share links are posted with the website thumbnail to a configurable link channel, or to the requesting chat when no link channel is set.
+- Delivery destination, Telegram channel and FileNext link channel persist in `bot-settings.json` and are included in Telegram state backups.
 - Optional owner allow-list using `OWNER_IDS`.
 - Telegram-channel backup for `jobs.sqlite3` and `bot-settings.json`, with startup restore, 10-minute snapshots, checksum validation, fallback to up to 10 retained backups, and a final graceful-shutdown snapshot.
 
@@ -52,7 +54,9 @@ Set these required values in `.env`:
 - `BOT_TOKEN` — token from BotFather.
 - `API_ID` and `API_HASH` — Telegram API credentials from my.telegram.org.
 
-Set `UPLOAD_CHAT_ID` to the shared destination channel ID or username. This is required for uploads so all enabled websites always deliver to the same channel. Add the bot as an administrator in that channel with permission to post messages.
+Set `UPLOAD_CHAT_ID` to the Telegram video channel ID or username when using Telegram or Both delivery. Add the bot as an administrator there with permission to post messages.
+
+For FileNext delivery, set `FILENEXT_API_KEY`. Optionally set `FILENEXT_CHAT_ID` to a channel where the bot should publish FileNext share links; otherwise links are sent to the requesting chat. Set `DEFAULT_UPLOAD_DESTINATION` to `telegram`, `filenext` or `both` (default: `telegram`). You can also change the destination and channels interactively with `/upload`. FileNext uses `FILENEXT_PART_WORKERS=8` per file and `FILENEXT_TOTAL_PART_WORKERS=8` as the shared total part-upload cap.
 
 Optionally set `OWNER_IDS` to comma-separated Telegram user IDs to restrict bot usage. If blank, the bot is available to anyone who can message it.
 
@@ -69,7 +73,7 @@ python -m missav
 - `/start` — bot home screen.
 - `/help` — usage help.
 - `/sites` — enabled sites.
-- `/upload` — add, change or remove the shared upload destination.
+- `/upload` — choose Telegram, FileNext or Both; configure or remove Telegram and FileNext link channels.
 - `/queue` — queued, running, completed and failed jobs.
 - `/dl1p` — discover model profiles on 1PORN, randomize their order, download every paginated video for one model, wait for its Telegram uploads to finish, then continue to the next model.
 - `/dlne` — the same sequential random-model workflow for Neporn.
