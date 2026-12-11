@@ -69,7 +69,7 @@ async def test_oneporn_detail_extracts_labeled_mp4_qualities():
     video = await OnePornAdapter(http).get_video("https://www.1porn.tv/videos/test-video/")
 
     assert video.title == "Video title"
-    assert video.models == ("Sample Model",)
+    assert video.people == ("Sample Model",)
     assert [quality.label for quality in video.qualities] == ["720p", "1080p"]
     assert all(quality.headers["Referer"] == video.url for quality in video.qualities)
 
