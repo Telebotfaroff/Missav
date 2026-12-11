@@ -73,6 +73,7 @@ class MediaBot:
         self._queue_worker_task: asyncio.Task | None = None
         self._active_job_id: int | None = None
         self._cancel_current_job = False
+        self._queue_worker_shutdown = False
         self._scanner_task: asyncio.Task | None = None
         self._backup_task: asyncio.Task | None = None
         self._model_run_task: asyncio.Task | None = None
@@ -1466,14 +1467,45 @@ class MediaBot:
                     self._cancel_current_job = False
                     log.info("Queue job %s cancelled by global command", job.id)
                     continue
-                await asyncio.to_thread(
-                    self.job_store.set_status,
-                    job.id,
-                    "queued",
-                    error="Worker stopped; job will resume after restart",
-                )
+
+                if self._queue_worker_shutdown:
+                    await asyncio.to_thread(
+                        self.job_store.set_status,
+                        job.id,
+                        "queued",
+                        error="Worker stopped; job will resume after restart",
+                    )
+                    self._active_job_id = None
+                    raise
+
+                # A transfer/library may cancel its own operation for one item.
+                # Do not let that cancellation terminate the persistent queue worker.
+                error = "Transfer operation was cancelled unexpectedly"
+                if job.attempts < job.max_attempts:
+                    await asyncio.to_thread(
+                        self.job_store.set_status,
+                        job.id,
+                        "queued",
+                        error=error,
+                    )
+                    log.warning(
+                        "Queue job %s was cancelled by its transfer; retrying (%s/%s)",
+                        job.id, job.attempts, job.max_attempts,
+                    )
+                else:
+                    await asyncio.to_thread(
+                        self.job_store.set_status,
+                        job.id,
+                        "failed",
+                        error=error,
+                    )
+                    log.error(
+                        "Queue job %s exhausted retries after transfer cancellation",
+                        job.id,
+                    )
                 self._active_job_id = None
-                raise
+                self._queue_wakeup.set()
+                continue
             except Exception as exc:
                 log.exception("Queue job %s failed", job.id)
                 if job.attempts < job.max_attempts:
@@ -2267,6 +2299,7 @@ class MediaBot:
             log.info("Missav bot started; sites=%s", ", ".join(self.registry.list_sites()))
             await asyncio.Event().wait()
         finally:
+            self._queue_worker_shutdown = True
             if self._model_run_task and not self._model_run_task.done():
                 self._model_run_task.cancel()
                 try:
