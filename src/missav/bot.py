@@ -79,6 +79,7 @@ class MediaBot:
         self._load_global_delivery_settings()
         self._pending_upload_channel: set[int] = set()
         self._pending_filenext_channel: set[int] = set()
+        self._pending_filenext_key: set[int] = set()
         self.backup_manager = (
             TelegramBackupManager(
                 app=None,
@@ -113,7 +114,7 @@ class MediaBot:
                 settings: dict[str, dict[str, str]] = {}
                 global_settings = data.get("__global__", {})
                 if isinstance(global_settings, dict):
-                    allowed_global = {"upload_chat_id", "upload_destination", "filenext_chat_id"}
+                    allowed_global = {"upload_chat_id", "upload_destination", "filenext_chat_id", "filenext_api_key"}
                     saved_global = {
                         key: str(global_settings.get(key) or "")
                         for key in allowed_global if key in global_settings
@@ -152,6 +153,9 @@ class MediaBot:
         if "filenext_chat_id" in saved:
             filenext = saved.get("filenext_chat_id", "")
             self.filenext_chat_id = int(filenext) if filenext and str(filenext).lstrip("-").isdigit() else filenext or None
+        # A bot-saved key overrides the environment key; clearing it restores env fallback.
+        saved_key = saved.get("filenext_api_key", "").strip()
+        self.filenext_uploader.api_key = saved_key or os.getenv("FILENEXT_API_KEY", "").strip()
         destination = saved.get("upload_destination") or os.getenv("DEFAULT_UPLOAD_DESTINATION", "telegram")
         self.upload_destination = destination if destination in {"telegram", "filenext", "both"} else "telegram"
 
@@ -172,6 +176,13 @@ class MediaBot:
     def _set_filenext_chat_id(self, chat_id: int | str | None) -> None:
         self.filenext_chat_id = chat_id
         self._save_global_delivery_settings()
+
+    def _set_filenext_api_key(self, api_key: str | None) -> None:
+        saved = self._user_settings.get("__global__", {})
+        saved["filenext_api_key"] = (api_key or "").strip()
+        self._user_settings["__global__"] = saved
+        self.filenext_uploader.api_key = saved["filenext_api_key"] or os.getenv("FILENEXT_API_KEY", "").strip()
+        self._save_settings()
 
     def _set_upload_destination(self, destination: str) -> None:
         if destination not in {"telegram", "filenext", "both"}:
@@ -202,7 +213,7 @@ class MediaBot:
             "/commands — Show every command",
             "/sites — List available websites",
             "/site — Choose the default search site",
-            "/upload — Configure Telegram/FileNext/Both delivery and channels",
+            "/upload — Configure delivery, FileNext API key and channels",
             "",
             "**📥 Downloads**",
             "Send a search phrase or supported page/video URL to start a download.",
@@ -370,7 +381,8 @@ class MediaBot:
                 return await query.answer("Access denied.", show_alert=True)
             self._pending_upload_channel.discard(query.from_user.id)
             self._pending_filenext_channel.discard(query.from_user.id)
-            await query.answer("Channel setup cancelled.")
+            self._pending_filenext_key.discard(query.from_user.id)
+            await query.answer("Setup cancelled.")
             await self._show_upload_settings(query.message, edit=True)
 
         @self.app.on_callback_query(filters.regex(r"^upload_clear$"))
@@ -391,6 +403,30 @@ class MediaBot:
             except ValueError as exc:
                 return await query.answer(str(exc), show_alert=True)
             await query.answer(f"Destination set to {destination.upper()}.")
+            await self._show_upload_settings(query.message, edit=True)
+
+        @self.app.on_callback_query(filters.regex(r"^filenext_key_set$"))
+        async def filenext_key_set_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            self._pending_filenext_key.add(query.from_user.id)
+            await query.answer()
+            await query.message.edit_text(
+                "🔑 **Set FileNext API key**\\n\\n"
+                "Send your API key in your next private message. The bot will save it in its "
+                "private settings backup, hide it from status messages, and attempt to delete "
+                "the message containing the key. Use /cancel to abort.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("✖️ Cancel setup", callback_data="upload_setup_cancel")
+                ]]),
+            )
+
+        @self.app.on_callback_query(filters.regex(r"^filenext_key_clear$"))
+        async def filenext_key_clear_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            self._set_filenext_api_key(None)
+            await query.answer("Bot-saved key removed; environment key remains active if configured.")
             await self._show_upload_settings(query.message, edit=True)
 
         @self.app.on_callback_query(filters.regex(r"^filenext_set$"))
@@ -692,6 +728,8 @@ class MediaBot:
                 return await self._handle_upload_channel_input(message, text)
             if message.from_user.id in self._pending_filenext_channel:
                 return await self._handle_filenext_channel_input(message, text)
+            if message.from_user.id in self._pending_filenext_key:
+                return await self._handle_filenext_key_input(message, text)
             pending_token = self._pending_batch_counts.get(message.from_user.id)
             if pending_token:
                 pending_page = self._pages.get(pending_token)
@@ -1157,19 +1195,24 @@ class MediaBot:
                 InlineKeyboardButton(("✓ " if self.upload_destination == "both" else "") + "🔁 Both", callback_data="destination:both"),
             ],
             [InlineKeyboardButton("➕ Add / change Telegram channel", callback_data="upload_set")],
+            [InlineKeyboardButton("🔑 Add / change FileNext API key", callback_data="filenext_key_set")],
             [InlineKeyboardButton("➕ Set FileNext link channel", callback_data="filenext_set")],
         ]
         if self.upload_chat_id is not None:
             rows.append([InlineKeyboardButton("🗑 Remove Telegram channel", callback_data="upload_clear")])
         if self.filenext_chat_id is not None:
             rows.append([InlineKeyboardButton("🗑 Remove FileNext link channel", callback_data="filenext_clear")])
-        api_status = "Configured" if self.filenext_uploader.configured() else "Missing FILENEXT_API_KEY"
+        if self.filenext_uploader.configured():
+            rows.append([InlineKeyboardButton("🗑 Remove bot-saved FileNext key", callback_data="filenext_key_clear")])
+        api_status = "Configured (key hidden)" if self.filenext_uploader.configured() else "Missing — add key here or set FILENEXT_API_KEY in env"
         body = (
             "📤 **UPLOAD & DELIVERY SETTINGS**\n\n"
             f"**Default destination:** {self.upload_destination.upper()}\n"
             f"**Telegram video channel:** {telegram_channel}\n"
             f"**FileNext API:** {api_status}\n"
             f"**FileNext link channel:** {filenext_channel}\n\n"
+            "Add or change the API key here, or provide FILENEXT_API_KEY through the environment. "
+            "A bot-saved key takes priority; removing it falls back to the environment key.\n\n"
             "Telegram sends the video to your Telegram channel. FileNext uploads the MP4 and posts "
             "its share link to the FileNext link channel (or the requesting chat). Both runs the two "
             "destinations in parallel. Add the bot as an administrator in configured channels."
@@ -1179,6 +1222,32 @@ class MediaBot:
             await message.edit_text(body, reply_markup=markup)
         else:
             await message.reply_text(body, reply_markup=markup)
+
+    async def _handle_filenext_key_input(self, message, text: str) -> None:
+        user_id = message.from_user.id
+        if text.startswith("/"):
+            self._pending_filenext_key.discard(user_id)
+            return await message.reply_text("FileNext key setup cancelled.")
+        api_key = text.strip()
+        if len(api_key) < 8 or len(api_key) > 4096 or any(char.isspace() for char in api_key):
+            return await message.reply_text("That key does not look valid. Send it again, or /cancel.")
+        try:
+            self._set_filenext_api_key(api_key)
+            self._pending_filenext_key.discard(user_id)
+            try:
+                await message.delete()
+            except Exception:
+                log.debug("Could not delete the private message containing the FileNext key.")
+            await message.reply_text(
+                "✅ **FileNext API key saved.**\\n"
+                "The key is hidden in settings and included in configured Telegram state backups. "
+                "You can now select FileNext or Both in /upload."
+            )
+            await self._show_upload_settings(message)
+        except Exception:
+            self._pending_filenext_key.discard(user_id)
+            log.exception("Could not save FileNext API key")
+            await message.reply_text("❌ Could not save the FileNext API key. Try again.")
 
     async def _handle_filenext_channel_input(self, message, text: str) -> None:
         user_id = message.from_user.id
@@ -1376,7 +1445,7 @@ class MediaBot:
             await message.reply_text("⚙️ Set the Telegram video channel in /upload.")
             return
         if destination in {"filenext", "both"} and not self.filenext_uploader.configured():
-            await message.reply_text("⚙️ Set FILENEXT_API_KEY in Colab credentials, then restart the bot.")
+            await message.reply_text("⚙️ Add the FileNext API key in /upload or set FILENEXT_API_KEY in the environment.")
             return
         telegram_chat_id = self.upload_chat_id
         file_next_chat_id = self.filenext_chat_id or getattr(getattr(message, "chat", None), "id", None)
