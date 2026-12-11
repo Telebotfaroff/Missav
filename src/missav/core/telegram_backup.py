@@ -31,12 +31,14 @@ def _sha256(path: Path) -> str:
 
 def _snapshot_database(source_path: Path, target_path: Path) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(source_path, timeout=30)) as source:
-        with closing(sqlite3.connect(target_path, timeout=30)) as target:
-            source.backup(target)
-            result = target.execute("PRAGMA integrity_check").fetchone()
-            if not result or result[0] != "ok":
-                raise RuntimeError(f"SQLite backup integrity check failed: {result}")
+    with (
+        closing(sqlite3.connect(source_path, timeout=30)) as source,
+        closing(sqlite3.connect(target_path, timeout=30)) as target,
+    ):
+        source.backup(target)
+        result = target.execute("PRAGMA integrity_check").fetchone()
+        if not result or result[0] != "ok":
+            raise RuntimeError(f"SQLite backup integrity check failed: {result}")
 
 
 def create_backup_archive(
