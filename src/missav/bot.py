@@ -14,7 +14,7 @@ from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup, Tag
 from wzgram import Client, filters
-from wzgram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from wzgram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
 
 from missav.core.dedupe import media_identity_key
 from missav.core.http import HttpClient
@@ -144,12 +144,49 @@ class MediaBot:
     def _site_label(site: str) -> str:
         return {"both": "Both sites", "neporn": "Neporn", "1porn": "1PORN"}[site]
 
+    async def _show_command_catalog(self, message, *, edit: bool = False) -> None:
+        owner = message.from_user.id in self.owner_ids
+        lines = [
+            "📚 **BOT COMMANDS**",
+            "━━━━━━━━━━━━━━━━━━",
+            "**🔎 Search & settings**",
+            "/start — Open the main menu",
+            "/help — Show help",
+            "/commands — Show every command",
+            "/sites — List available websites",
+            "/site — Choose the default search site",
+            "/upload — Configure the Telegram upload channel",
+            "",
+            "**📥 Downloads**",
+            "Send a search phrase or supported page/video URL to start a download.",
+            "/queue — View download queue and job statuses",
+            "/dl1p — Randomly process 1PORN model pages",
+            "/dlne — Randomly process Neporn model pages",
+            "/dlstop — Stop the model run after its current model",
+            "",
+            "**🤖 Automation**",
+            "/watch URL — Save a listing/page for monitoring",
+            "/watches — List your saved pages",
+            "/unwatch ID — Remove a saved page",
+            "/auto status — Check automatic scanning",
+            "/auto on — Enable automatic scanning",
+            "/auto off — Pause automatic scanning",
+        ]
+        if owner:
+            lines.extend(["", "**🛑 Owner controls**", "/cancelall — Cancel active and queued jobs, stop model runs, pause scanning"])
+        lines.extend(["", "**Quick use**", "• Search: send a title or keyword.", "• Single download: send a video URL.", "• Batch download: send a people, collection, category or listing URL.", "• Upload destination: configure it with /upload."])
+        text = "\n".join(lines)
+        if edit:
+            await message.edit_text(text, disable_web_page_preview=True)
+        else:
+            await message.reply_text(text, disable_web_page_preview=True)
     def _register_handlers(self) -> None:
-        @self.app.on_message(filters.private & filters.command(["start", "help"]))
+        @self.app.on_message(filters.private & filters.command(["start", "help", "commands"]))
         async def start_handler(_client, message):
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
             keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton("📚 All commands", callback_data="commands")],
                 [InlineKeyboardButton("🔎 Search all sites", callback_data="search:all"),
                  InlineKeyboardButton("🌐 Sites", callback_data="sites")],
                 [InlineKeyboardButton("⚙️ Search site settings", callback_data="site_settings")],
@@ -164,6 +201,19 @@ class MediaBot:
                 "media, people, collection, category or listing URL to start downloading.",
                 reply_markup=keyboard,
             )
+
+        @self.app.on_message(filters.private & filters.command("commands"))
+        async def commands_handler(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+            await self._show_command_catalog(message)
+
+        @self.app.on_callback_query(filters.regex(r"^commands$"))
+        async def commands_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            await query.answer()
+            await self._show_command_catalog(query.message, edit=True)
 
         @self.app.on_message(filters.private & filters.command(["dl1p", "dlne"]))
         async def random_model_command(_client, message):
@@ -537,7 +587,7 @@ class MediaBot:
                 "• Use /dlstop to stop after the current model finishes."
             )
 
-        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "sites", "site", "upload", "cancel", "queue", "watch", "watches", "unwatch", "auto", "dl1p", "dlne", "dlstop", "cancelall"]))
+        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "commands", "sites", "site", "upload", "cancel", "queue", "watch", "watches", "unwatch", "auto", "dl1p", "dlne", "dlstop", "cancelall"]))
         async def text_handler(_client, message):
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
@@ -1714,6 +1764,27 @@ class MediaBot:
         try:
             await self.app.start()
             started = True
+            try:
+                await self.app.set_bot_commands([
+                    BotCommand("start", "Open the main menu"),
+                    BotCommand("help", "Show bot help"),
+                    BotCommand("commands", "List all bot commands"),
+                    BotCommand("sites", "List available websites"),
+                    BotCommand("site", "Set your default search site"),
+                    BotCommand("upload", "Configure the upload channel"),
+                    BotCommand("queue", "View download queue"),
+                    BotCommand("watch", "Save a page: /watch URL"),
+                    BotCommand("watches", "List saved pages"),
+                    BotCommand("unwatch", "Remove a page: /unwatch ID"),
+                    BotCommand("auto", "Automatic scanning: on/off/status"),
+                    BotCommand("dl1p", "Random 1PORN model downloads"),
+                    BotCommand("dlne", "Random Neporn model downloads"),
+                    BotCommand("dlstop", "Stop the current model run"),
+                    BotCommand("cancelall", "Owner: cancel all active and queued jobs"),
+                ])
+                log.info("Telegram command menu registered")
+            except Exception:
+                log.exception("Could not register Telegram command menu")
             if self.backup_manager is not None:
                 # Restore before recovering jobs or starting any worker/scanner.
                 restored = await self.backup_manager.restore_latest()
