@@ -195,3 +195,54 @@ def test_migration_clears_legacy_catalogue_keys_without_changing_jobs(tmp_path):
         dedupe_key="source-b:new",
     )
     assert created is True
+
+
+
+def test_migration_adds_generic_content_key_without_guessing_from_old_titles(tmp_path):
+    import json
+    import sqlite3
+
+    path = tmp_path / "pre_identity.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                source TEXT NOT NULL,
+                dedupe_key TEXT NOT NULL,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'queued',
+                priority INTEGER NOT NULL DEFAULT 0,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                max_attempts INTEGER NOT NULL DEFAULT 3,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                last_error TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO jobs (
+                kind, source, dedupe_key, payload_json, status,
+                priority, attempts, max_attempts, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 'completed', 0, 1, 3, '2026-01-01', '2026-01-01')
+            """,
+            (
+                "download_upload",
+                "https://source-a.example/media/old",
+                "source-a:old",
+                json.dumps({"video": {"title": "Unrelated ABP-00123 title"}}),
+            ),
+        )
+
+    JobStore(path)
+    with sqlite3.connect(path) as connection:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
+        content_key = connection.execute(
+            "SELECT content_key FROM jobs WHERE id=1"
+        ).fetchone()[0]
+
+    assert "content_key" in columns
+    assert content_key is None
