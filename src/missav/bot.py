@@ -164,6 +164,9 @@ class MediaBot:
             "/queue — View download queue and job statuses",
             "/dl1p — Randomly process 1PORN model pages",
             "/dlne — Randomly process Neporn model pages",
+            "/dlwp — Randomly process WatchPorn model pages",
+            "/dlwp — Randomly process WatchPorn model pages",
+            "/dlwp — Randomly process WatchPorn model pages",
             "/dlstop — Stop the model run after its current model",
             "",
             "**🤖 Automation**",
@@ -217,7 +220,7 @@ class MediaBot:
             await query.answer()
             await self._show_command_catalog(query.message, edit=True)
 
-        @self.app.on_message(filters.private & filters.command(["dl1p", "dlne"]))
+        @self.app.on_message(filters.private & filters.command(["dl1p", "dlne", "dlwp"]))
         async def random_model_command(_client, message):
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
@@ -226,7 +229,7 @@ class MediaBot:
             if self._model_run_task and not self._model_run_task.done():
                 return await message.reply_text("⚠️ A random-model run is already active. Use /dlstop to stop after the current model.")
             command = (message.text or "").split()[0].split("@", 1)[0].lower()
-            site = "1porn" if command == "/dl1p" else "neporn"
+            site = {"/dl1p": "1porn", "/dlne": "neporn", "/dlwp": "watchporn"}[command]
             self._model_run_stop.clear()
             self._model_run_task = asyncio.create_task(
                 self._run_random_models(message, site),
@@ -589,7 +592,7 @@ class MediaBot:
                 "• Use /dlstop to stop after the current model finishes."
             )
 
-        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "commands", "sites", "site", "upload", "cancel", "queue", "watch", "watches", "unwatch", "auto", "dl1p", "dlne", "dlstop", "cancelall"]))
+        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "commands", "sites", "site", "upload", "cancel", "queue", "watch", "watches", "unwatch", "auto", "dl1p", "dlne", "dlwp", "dlstop", "cancelall"]))
         async def text_handler(_client, message):
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
