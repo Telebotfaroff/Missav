@@ -169,6 +169,13 @@ class TelegramBackupManager:
         self._lock = asyncio.Lock()
         self._stop = asyncio.Event()
 
+    async def _get_pinned_message(self):
+        chat = await self.app.get_chat(self.channel_id)
+        message = getattr(chat, "pinned_message", None)
+        if message is None:
+            message = await self.app.get_messages(self.channel_id, pinned=True)
+        return chat, message
+
     @staticmethod
     def _history_ids(caption: str) -> list[int]:
         for line in caption.splitlines():
@@ -183,8 +190,7 @@ class TelegramBackupManager:
     async def restore_latest(self) -> bool:
         """Restore the newest valid backup, falling back through retained message IDs."""
         try:
-            chat = await self.app.get_chat(self.channel_id)
-            pinned = getattr(chat, "pinned_message", None)
+            _chat, pinned = await self._get_pinned_message()
             if pinned is None:
                 log.info("No pinned Missav backup found in Telegram storage channel")
                 return False
@@ -233,6 +239,8 @@ class TelegramBackupManager:
                     return True
                 except Exception:
                     log.exception("Retained backup message %s failed validation", message.id)
+                finally:
+                    Path(downloaded).unlink(missing_ok=True)
             log.warning("No valid Missav backup found in the retained Telegram backups")
             return False
         except Exception:
@@ -243,8 +251,7 @@ class TelegramBackupManager:
         async with self._lock:
             archive_path: Path | None = None
             try:
-                chat = await self.app.get_chat(self.channel_id)
-                previous = getattr(chat, "pinned_message", None)
+                _chat, previous = await self._get_pinned_message()
                 previous_caption = getattr(previous, "caption", None) or ""
                 previous_ids = (
                     self._history_ids(previous_caption)
