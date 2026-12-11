@@ -246,3 +246,32 @@ def test_migration_adds_generic_content_key_without_guessing_from_old_titles(tmp
 
     assert "content_key" in columns
     assert content_key is None
+
+
+
+def test_cancel_active_jobs_cancels_queued_and_running_but_keeps_history(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite3")
+    queued, _ = store.enqueue(kind="download", source="queued", dedupe_key="queued")
+    running, _ = store.enqueue(kind="download", source="running", dedupe_key="running")
+    completed, _ = store.enqueue(kind="download", source="completed", dedupe_key="completed")
+    store.claim_next()
+    store.set_status(completed.id, "completed")
+
+    cancelled_count = store.cancel_active_jobs()
+
+    assert cancelled_count == 2
+    assert store.get(queued.id).status == "cancelled"
+    assert store.get(running.id).status == "cancelled"
+    assert store.get(queued.id).last_error == "Cancelled by /cancelall"
+    assert store.get(completed.id).status == "completed"
+    assert store.counts()["queued"] == 0
+    assert store.counts()["running"] == 0
+    assert store.counts()["cancelled"] == 2
+
+
+def test_cancel_active_jobs_is_idempotent(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite3")
+    store.enqueue(kind="download", source="queued", dedupe_key="queued")
+
+    assert store.cancel_active_jobs() == 1
+    assert store.cancel_active_jobs() == 0
