@@ -77,7 +77,7 @@ def _extract_qualities(soup: BeautifulSoup, page_url: str) -> tuple[VideoQuality
             absolute,
             headers={
                 # Match the working BEGG WatchPorn provider request profile.
-                "User-Agent": "Mozilla/5.0",
+                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Referer": page_url,
                 "Accept-Encoding": "identity",
@@ -313,10 +313,11 @@ class WatchPornAdapter(SiteAdapter):
         if video.site != self.site_id or quality not in video.qualities:
             raise ValueError("Selected quality must belong to a WatchPorn video")
         _media_url(quality.url, video.url)
-        # WatchPorn's /get_file endpoint may reject HTTP Range probes with 403.
-        # Use a browser-style sequential GET instead of probing/chunking it.
+        # Match BEGG's proven WatchPorn strategy: try up to 16 parallel
+        # byte ranges with the same browser UA. If the CDN rejects the probe,
+        # StreamingDownloader automatically falls back to a normal GET.
         result = await StreamingDownloader(
-            self.http, workers=1, range_chunk_size=2 * 1024 * 1024
+            self.http, workers=16, range_chunk_size=1024 * 1024
         ).download(quality, destination, progress=progress, max_bytes=max_bytes)
         with result.path.open("rb") as downloaded:
             header = downloaded.read(12)
