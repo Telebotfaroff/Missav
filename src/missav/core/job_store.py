@@ -109,6 +109,11 @@ class JobStore:
                 );
                 """
             )
+            columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(watch_sources)")
+            }
+            if "cursor_url" not in columns:
+                connection.execute("ALTER TABLE watch_sources ADD COLUMN cursor_url TEXT")
 
     @staticmethod
     def _to_job(row: sqlite3.Row | None) -> Job | None:
