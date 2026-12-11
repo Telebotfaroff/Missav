@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import html
 import json
 import logging
 import os
@@ -1670,7 +1669,8 @@ class MediaBot:
                 )
                 share_url = result["share_url"]
                 outcomes.append("FileNext")
-                link_caption = f"☁️ <b>{html.escape(video.title)}</b>\n\n🔗 {html.escape(share_url, quote=True)}"
+                # Plain text avoids WZGram parse-mode incompatibilities; Telegram auto-detects the URL.
+                link_caption = f"☁️ {video.title}\n\n🔗 {share_url}"
                 try:
                     if thumb_arg:
                         try:
@@ -1678,20 +1678,17 @@ class MediaBot:
                                 chat_id=file_next_chat_id,
                                 photo=thumb_arg,
                                 caption=link_caption,
-                                parse_mode="html",
                             )
                         except Exception:  # noqa: BLE001 - fall back to a text link if photo posting fails
                             await self.app.send_message(
                                 chat_id=file_next_chat_id,
                                 text=link_caption,
-                                parse_mode="html",
                                 disable_web_page_preview=False,
                             )
                     else:
                         await self.app.send_message(
                             chat_id=file_next_chat_id,
                             text=link_caption,
-                            parse_mode="html",
                             disable_web_page_preview=False,
                         )
                 except Exception as exc:
