@@ -15,7 +15,8 @@ from wzgram import Client, filters
 from wzgram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from missav.core.http import HttpClient
-from missav.core.models import SearchPage, Video
+from missav.core.job_store import Job, JobStore
+from missav.core.models import SearchPage, Video, VideoQuality
 from missav.core.registry import SiteRegistry
 from missav.sites.neporn.adapter import NepornAdapter
 from missav.sites.oneporn.adapter import OnePornAdapter
@@ -49,6 +50,9 @@ class MediaBot:
         self._batch_limits: dict[str, int | None] = {}
         self._pending_batch_counts: dict[int, str] = {}
         self._pending_searches: dict[str, tuple[int, str]] = {}
+        self.job_store = JobStore(self.download_dir / "jobs.sqlite3")
+        self._queue_wakeup = asyncio.Event()
+        self._queue_worker_task: asyncio.Task | None = None
         self._settings_path = self.download_dir / "bot-settings.json"
         self._user_settings = self._load_user_settings()
         self.app = Client(
@@ -111,6 +115,27 @@ class MediaBot:
                 "video, model, studio, category or listing URL to start downloading.",
                 reply_markup=keyboard,
             )
+
+        @self.app.on_message(filters.private & filters.command("queue"))
+        async def queue_handler(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+            counts = await asyncio.to_thread(self.job_store.counts)
+            jobs = await asyncio.to_thread(self.job_store.list_jobs, limit=12)
+            lines = [
+                "📋 **DOWNLOAD QUEUE**",
+                f"⏳ Queued: {counts['queued']} · ⚙️ Running: {counts['running']}",
+                f"✅ Completed: {counts['completed']} · ❌ Failed: {counts['failed']}",
+                f"🚫 Cancelled: {counts['cancelled']}",
+                "",
+            ]
+            for job in jobs:
+                lines.append(
+                    f"#{job.id} · {job.status.upper()} · {job.source[:65]}"
+                )
+                if job.last_error and job.status == "failed":
+                    lines.append(f"   Error: {job.last_error[:120]}")
+            await message.reply_text("\\n".join(lines))
 
         @self.app.on_message(filters.private & filters.command("sites"))
         async def sites_handler(_client, message):
@@ -194,7 +219,7 @@ class MediaBot:
                 "• Choose a result, then choose its quality."
             )
 
-        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "sites", "site"]))
+        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "sites", "site", "queue"]))
         async def text_handler(_client, message):
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
@@ -289,7 +314,7 @@ class MediaBot:
                 quality = video.qualities[index]
             except (ValueError, IndexError):
                 return await query.message.reply_text("Invalid quality selection.")
-            await self._download_and_upload(query.message, video, quality)
+            await self._enqueue_download(query.message, video, quality)
 
         @self.app.on_callback_query(filters.regex(r"^batchlimit:"))
         async def batch_limit_callback(_client, query):
@@ -526,7 +551,13 @@ class MediaBot:
             log.exception("URL listing failed")
             await status.edit_text(f"❌ Could not scan this page: {exc}")
 
-    async def _run_batch(self, message, page: SearchPage, preferred_quality: str | None = None, limit: int | None = None) -> None:
+    async def _run_batch(
+        self,
+        message,
+        page: SearchPage,
+        preferred_quality: str | None = None,
+        limit: int | None = None,
+    ) -> None:
         if limit is not None:
             page = SearchPage(
                 site=page.site,
@@ -541,31 +572,193 @@ class MediaBot:
                 "⚙️ Set UPLOAD_CHAT_ID to the shared Telegram channel before starting a batch."
             )
             return
-        status = await message.reply_text(f"📦 Batch started · {len(page.items)} videos")
-        completed = 0
+
+        status = await message.reply_text(
+            f"📦 Adding {len(page.items)} videos to the persistent queue…"
+        )
+        added = 0
+        duplicates = 0
         failed = 0
-        for index, video in enumerate(page.items, 1):
+        for video in page.items:
             try:
                 detail = await self.registry.get(video.site).get_video(video.url)
                 if not detail.qualities:
                     failed += 1
                     continue
                 quality = next(
-                    (item for item in detail.qualities if preferred_quality and item.label.casefold() == preferred_quality.casefold()),
+                    (
+                        item for item in detail.qualities
+                        if preferred_quality
+                        and item.label.casefold() == preferred_quality.casefold()
+                    ),
                     detail.qualities[0],
                 )
-                await status.edit_text(
-                    f"📦 Batch {index}/{len(page.items)}\n🎬 {detail.title}\n"
-                    f"⬇️ Downloading {quality.label}…"
+                _job, created = await self._enqueue_job(
+                    detail,
+                    quality,
+                    chat_id=message.chat.id,
                 )
-                await self._download_and_upload(status, detail, quality, reply=False)
-                completed += 1
+                if created:
+                    added += 1
+                else:
+                    duplicates += 1
             except Exception:
                 failed += 1
-                log.exception("Batch item failed: %s", video.url)
+                log.exception("Could not queue batch item: %s", video.url)
+
+        self._queue_wakeup.set()
         await status.edit_text(
-            f"✅ Batch finished\nUploaded: {completed}\nFailed/skipped: {failed}"
+            f"📦 **Batch added to queue**\\n"
+            f"➕ New jobs: {added}\\n"
+            f"♻️ Already queued/completed: {duplicates}\\n"
+            f"⚠️ Could not add: {failed}\\n\\n"
+            "Use /queue to monitor progress."
         )
+
+    @staticmethod
+    def _video_payload(video: Video, quality: VideoQuality) -> dict:
+        return {
+            "video": {
+                "site": video.site,
+                "video_id": video.video_id,
+                "title": video.title,
+                "url": video.url,
+                "thumbnail": video.thumbnail,
+                "duration_seconds": video.duration_seconds,
+                "models": list(video.models),
+                "categories": list(video.categories),
+                "metadata": video.metadata,
+            },
+            "quality": {
+                "label": quality.label,
+                "url": quality.url,
+                "file_size": quality.file_size,
+                "filename": quality.filename,
+                "headers": quality.headers,
+            },
+        }
+
+    @staticmethod
+    def _restore_job_media(payload: dict) -> tuple[Video, VideoQuality]:
+        raw_video = payload["video"]
+        raw_quality = payload["quality"]
+        video = Video(
+            site=raw_video["site"],
+            video_id=raw_video["video_id"],
+            title=raw_video["title"],
+            url=raw_video["url"],
+            thumbnail=raw_video.get("thumbnail"),
+            duration_seconds=raw_video.get("duration_seconds"),
+            models=tuple(raw_video.get("models") or ()),
+            categories=tuple(raw_video.get("categories") or ()),
+            qualities=(),
+            metadata=raw_video.get("metadata") or {},
+        )
+        quality = VideoQuality(
+            label=raw_quality["label"],
+            url=raw_quality["url"],
+            file_size=raw_quality.get("file_size"),
+            filename=raw_quality.get("filename"),
+            headers=raw_quality.get("headers") or {},
+        )
+        return video, quality
+
+    async def _enqueue_job(
+        self,
+        video: Video,
+        quality: VideoQuality,
+        *,
+        chat_id: int | str,
+    ) -> tuple[Job, bool]:
+        payload = self._video_payload(video, quality)
+        identity = video.video_id or video.url
+        job, created = await asyncio.to_thread(
+            self.job_store.enqueue,
+            kind="download_upload",
+            source=video.url,
+            dedupe_key=f"{video.site}:{identity}",
+            payload={"chat_id": chat_id, **payload},
+            max_attempts=3,
+        )
+        if created:
+            self._queue_wakeup.set()
+        return job, created
+
+    async def _enqueue_download(self, message, video: Video, quality: VideoQuality) -> None:
+        if self.upload_chat_id is None:
+            return await message.reply_text(
+                "⚙️ Upload destination is not configured. Set UPLOAD_CHAT_ID first."
+            )
+        job, created = await self._enqueue_job(
+            video,
+            quality,
+            chat_id=message.chat.id,
+        )
+        if not created:
+            return await message.reply_text(
+                f"♻️ This video is already **{job.status}** in the queue. Job ID: #{job.id}"
+            )
+        await message.reply_text(
+            f"📥 **Added to download queue**\\n"
+            f"🎬 {video.title}\\n"
+            f"🌐 {video.site.upper()} · {quality.label}\\n"
+            f"🆔 Job: #{job.id}\\n"
+            "Use /queue to monitor it."
+        )
+
+    async def _process_queue(self) -> None:
+        while True:
+            job = await asyncio.to_thread(self.job_store.claim_next)
+            if job is None:
+                self._queue_wakeup.clear()
+                try:
+                    await asyncio.wait_for(self._queue_wakeup.wait(), timeout=3.0)
+                except TimeoutError:
+                    pass
+                continue
+
+            try:
+                video, quality = self._restore_job_media(job.payload)
+                status = await self.app.send_message(
+                    chat_id=job.payload["chat_id"],
+                    text=(
+                        f"📥 **Processing job #{job.id}**\\n"
+                        f"🎬 {video.title}\\n"
+                        f"🌐 {video.site.upper()} · {quality.label}"
+                    ),
+                )
+                await self._download_and_upload(status, video, quality, reply=False)
+                await asyncio.to_thread(
+                    self.job_store.set_status, job.id, "completed"
+                )
+                log.info("Queue job %s completed: %s", job.id, video.url)
+            except asyncio.CancelledError:
+                await asyncio.to_thread(
+                    self.job_store.set_status,
+                    job.id,
+                    "queued",
+                    error="Worker stopped; job will resume after restart",
+                )
+                raise
+            except Exception as exc:
+                log.exception("Queue job %s failed", job.id)
+                if job.attempts < job.max_attempts:
+                    await asyncio.to_thread(
+                        self.job_store.set_status,
+                        job.id,
+                        "queued",
+                        error=f"{type(exc).__name__}: {str(exc)[:400]}",
+                    )
+                    delay = min(30, 2 ** job.attempts)
+                    log.warning("Retrying queue job %s in %ss", job.id, delay)
+                    await asyncio.sleep(delay)
+                else:
+                    await asyncio.to_thread(
+                        self.job_store.set_status,
+                        job.id,
+                        "failed",
+                        error=f"{type(exc).__name__}: {str(exc)[:400]}",
+                    )
 
     async def _download_and_upload(self, message, video: Video, quality, *, reply: bool = True) -> None:
         if self.upload_chat_id is None:
@@ -796,8 +989,21 @@ class MediaBot:
     async def run(self) -> None:
         try:
             await self.app.start()
+            recovered = await asyncio.to_thread(self.job_store.recover_running)
+            if recovered:
+                log.info("Recovered %s interrupted queue job(s)", recovered)
+            self._queue_worker_task = asyncio.create_task(
+                self._process_queue(),
+                name="missav-download-queue",
+            )
             log.info("Missav bot started; sites=%s", ", ".join(self.registry.list_sites()))
             await asyncio.Event().wait()
         finally:
+            if self._queue_worker_task:
+                self._queue_worker_task.cancel()
+                try:
+                    await self._queue_worker_task
+                except asyncio.CancelledError:
+                    pass
             await self.app.stop()
             await self.http.aclose()
