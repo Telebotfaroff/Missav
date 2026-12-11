@@ -145,10 +145,12 @@ class MediaBot:
 
     def _load_global_delivery_settings(self) -> None:
         saved = self._user_settings.get("__global__", {})
-        telegram = saved.get("upload_chat_id", "")
-        self.upload_chat_id = int(telegram) if telegram and str(telegram).lstrip("-").isdigit() else telegram or None
-        filenext = saved.get("filenext_chat_id", "")
-        self.filenext_chat_id = int(filenext) if filenext and str(filenext).lstrip("-").isdigit() else filenext or None
+        if "upload_chat_id" in saved:
+            telegram = saved.get("upload_chat_id", "")
+            self.upload_chat_id = int(telegram) if telegram and str(telegram).lstrip("-").isdigit() else telegram or None
+        if "filenext_chat_id" in saved:
+            filenext = saved.get("filenext_chat_id", "")
+            self.filenext_chat_id = int(filenext) if filenext and str(filenext).lstrip("-").isdigit() else filenext or None
         destination = saved.get("upload_destination") or os.getenv("DEFAULT_UPLOAD_DESTINATION", "telegram")
         self.upload_destination = destination if destination in {"telegram", "filenext", "both"} else "telegram"
 
