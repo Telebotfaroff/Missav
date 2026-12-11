@@ -205,7 +205,7 @@ def parse_video_detail(html: str, page_url: str, base_url: str) -> dict:
     if not video_id and video_object.get("url"):
         video_id = parse_video_id(str(video_object["url"]))
 
-    model_names = tuple(
+    people_names = tuple(
         dict.fromkeys(
             text for node in soup.select('a[href*="/models/"]')
             if (text := _text(node))
@@ -224,7 +224,7 @@ def parse_video_detail(html: str, page_url: str, base_url: str) -> dict:
         "url": page_url,
         "thumbnail": _absolute(base_url, str(thumbnail)) if thumbnail else None,
         "duration": duration,
-        "models": model_names,
+        "people": people_names,
         "categories": category_names,
         "qualities": extract_download_qualities(html, base_url),
         "metadata": {"json_ld": video_object} if video_object else {},
