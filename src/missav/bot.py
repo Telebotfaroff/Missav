@@ -13,16 +13,14 @@ from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup, Tag
-
-
 from wzgram import Client, filters
 from wzgram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from missav.core.dedupe import media_identity_key
 from missav.core.http import HttpClient
 from missav.core.job_store import Job, JobStore
-from missav.core.models import SearchPage, Video, VideoQuality
 from missav.core.model_discovery import extract_model_profiles
+from missav.core.models import SearchPage, Video, VideoQuality
 from missav.core.registry import SiteRegistry
 from missav.core.telegram_backup import TelegramBackupManager
 from missav.sites.neporn.adapter import NepornAdapter
