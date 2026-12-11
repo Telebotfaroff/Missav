@@ -120,7 +120,7 @@ class JobStore:
             raise ValueError("max_attempts must be at least 1")
         encoded_payload = json.dumps(payload or {}, ensure_ascii=False, sort_keys=True)
         now = _now()
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
                 """
@@ -154,7 +154,7 @@ class JobStore:
 
     def claim_next(self) -> Job | None:
         """Atomically claim the highest-priority queued job."""
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 "SELECT id FROM jobs WHERE status = 'queued' "
@@ -185,7 +185,7 @@ class JobStore:
     ) -> Job:
         if status not in VALID_STATUSES:
             raise ValueError(f"Unsupported job status: {status}")
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             cursor = connection.execute(
                 "UPDATE jobs SET status=?, last_error=?, updated_at=? WHERE id=?",
                 (status, error, _now(), job_id),
@@ -198,7 +198,7 @@ class JobStore:
         return job
 
     def retry_failed(self, job_id: int) -> Job:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             cursor = connection.execute(
                 """
                 UPDATE jobs SET status='queued', last_error=NULL, updated_at=?
@@ -218,7 +218,7 @@ class JobStore:
 
     def recover_running(self) -> int:
         """Requeue jobs left running by a stopped or disconnected process."""
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             cursor = connection.execute(
                 """
                 UPDATE jobs
@@ -231,7 +231,7 @@ class JobStore:
             return cursor.rowcount
 
     def get(self, job_id: int) -> Job | None:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             row = connection.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         return self._to_job(row)
 
@@ -240,7 +240,7 @@ class JobStore:
             raise ValueError("limit must be at least 1")
         if status is not None and status not in VALID_STATUSES:
             raise ValueError(f"Unsupported job status: {status}")
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             if status is None:
                 rows = connection.execute(
                     "SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,)
@@ -253,7 +253,7 @@ class JobStore:
         return [job for row in rows if (job := self._to_job(row)) is not None]
 
     def counts(self) -> dict[str, int]:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection:
             rows = connection.execute(
                 "SELECT status, COUNT(*) AS total FROM jobs GROUP BY status"
             ).fetchall()
