@@ -55,7 +55,7 @@ python -m missav
 
 - `/start` — bot home screen.
 - `/help` — usage help.
-- `/sites` — enabled sites.\n- `/queue` — queued, running, completed and failed jobs.
+- `/sites` — enabled sites.\n- `/queue` — queued, running, completed and failed jobs.\n- `/watch URL` — save a Neporn or 1PORN listing/model/channel page for scheduled scanning.\n- `/watches` — list your saved pages.\n- `/unwatch ID` — remove a saved page.\n- `/auto on|off|status` — control scheduled scanning.
 
 Send a search phrase to search both sites. Send a supported Neporn or 1PORN URL to scan a page or load a video.
 
