@@ -102,6 +102,26 @@ scripts/                retained live diagnostics and benchmarks
 
 The existing live site diagnostics and bounded 1PORN speed benchmark are retained; they are not part of the bot runtime.
 
+## Botnext deployment
+
+The repository includes a root-level `bot.py` launcher for platforms whose ZIP
+scanner only detects entry points at the project root. The launcher adds
+`src/` to Python's import path and starts the same `missav` application entry
+point used by Colab.
+
+In Botnext, use the repository ZIP with these settings:
+
+- Python: 3.12 (3.11+ is supported).
+- Install step: `uv pip install -r requirements.txt`.
+- Start command: `python bot.py`.
+
+Keep `bot.py`, `requirements.txt`, `pyproject.toml`, and `src/` at the
+top level of the uploaded ZIP. Do not upload a ZIP that contains an extra
+wrapping `Missav/` directory. Configure the required `BOT_TOKEN`, `API_ID`,
+and `API_HASH` environment variables in Botnext. Configure upload and backup
+channel IDs as needed. The bot also uses FFmpeg/ffprobe for video processing;
+the Botnext runtime must provide those executables for video delivery features.
+
 ## Google Colab
 
 Open the notebook directly in Colab using the [Open in Google Colab](https://colab.research.google.com/github/Telebotfaroff/Missav/blob/main/notebooks/Run_Media_Bot_Colab.ipynb) link above, or open [`notebooks/Run_Media_Bot_Colab.ipynb`](notebooks/Run_Media_Bot_Colab.ipynb) manually. Run the setup cells once to clone `main`, install dependencies and enter Telegram credentials privately. Start the bot with the **Start bot** cell. To fetch the newest code later, run **Update bot from GitHub**; it pulls the latest `main`, updates the installed package and restarts only the bot process. Your Colab runtime and credentials stay in place, and downloaded files plus the SQLite job queue in `/content/missav-downloads` are preserved across bot-process restarts. To preserve the SQLite queue, saved-page watchlist and site preferences across a full runtime reset, enter a private backup channel ID in the credentials cell. The bot restores from that channel at startup and publishes backups every 10 minutes. The backup channel must be private, with the bot added as an administrator allowed to post and pin messages. You do not need to restart the Colab runtime. Keep the runtime connected while the bot is running; Colab is not an always-on host. Credentials are not saved in the notebook.
