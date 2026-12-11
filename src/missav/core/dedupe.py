@@ -1,39 +1,22 @@
-"""Cross-site content identity helpers for duplicate JAV catalogue entries."""
+"""Generic identity helpers for media deduplication."""
 
 from __future__ import annotations
 
-import re
-from urllib.parse import unquote, urlparse
-
-# Catalogue IDs usually look like ABC-123, ABP_00123 or 1PON-123.
-_CODE_PATTERNS = (
-    re.compile(r"(?<![A-Z0-9])([A-Z0-9]{2,10})[-_ ](\d{2,6})(?!\d)", re.IGNORECASE),
-    re.compile(r"(?<![A-Z0-9])([A-Z]{2,8})(\d{2,6})(?!\d)", re.IGNORECASE),
-)
+import hashlib
+import unicodedata
 
 
-def extract_content_code(*values: str | None) -> str | None:
-    """Extract a stable catalogue code, normalized without punctuation."""
-    for value in values:
-        if not value:
-            continue
-        candidates = [value]
-        parsed = urlparse(value)
-        if parsed.scheme or parsed.netloc:
-            candidates.insert(0, unquote(parsed.path))
-        for candidate in candidates:
-            for pattern in _CODE_PATTERNS:
-                match = pattern.search(candidate)
-                if not match:
-                    continue
-                prefix, number = match.groups()
-                if not any(char.isalpha() for char in prefix):
-                    continue
-                return f"{prefix.upper()}{number}"
-    return None
+def media_identity_key(identity: str | None) -> str | None:
+    """Build a stable key from an adapter-supplied, cross-source media identity.
 
-
-def content_dedupe_key(title: str | None, url: str | None) -> str | None:
-    """Return a cross-site identity only when an explicit catalogue code exists."""
-    code = extract_content_code(title, url)
-    return f"jav:{code}" if code else None
+    The core deliberately does not infer identity from titles, filenames, URLs,
+    or catalogue-code patterns. Adapters may provide this value only when the
+    source exposes an identifier known to represent the same media elsewhere.
+    """
+    if not isinstance(identity, str):
+        return None
+    normalized = unicodedata.normalize("NFKC", identity).strip().casefold()
+    if not normalized:
+        return None
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    return f"media:{digest}"
