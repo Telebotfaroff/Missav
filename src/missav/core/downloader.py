@@ -226,7 +226,13 @@ class StreamingDownloader:
         try:
             total = None
             if self.workers > 1 and hasattr(os, "pwrite"):
-                total = await self._probe(quality)
+                # A CDN may reject the one-byte Range probe even when a normal
+                # browser-style GET works. Match BEGG's behavior: fall back to
+                # one stream instead of failing the entire download.
+                try:
+                    total = await self._probe(quality)
+                except Exception:  # noqa: BLE001 - probe failure is a fallback condition
+                    total = None
             if max_bytes is not None and total is not None and total > max_bytes:
                 raise ValueError(f"Download exceeds max_bytes ({max_bytes})")
             if total is not None and self.workers > 1:
