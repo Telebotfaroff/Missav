@@ -1387,9 +1387,9 @@ class MediaBot:
             try:
                 await asyncio.wait_for(
                     status.edit_text(
-                        f"🛑 DOWNLOAD / UPLOAD CANCELLED\\n"
-                        f"━━━━━━━━━━━━━━━━━━\\n"
-                        f"🎬 {video.title}\\n"
+                        f"🛑 DOWNLOAD / UPLOAD CANCELLED\n"
+                        f"━━━━━━━━━━━━━━━━━━\n"
+                        f"🎬 {video.title}\n"
                         "Stopped by /cancelall. Temporary files are being cleaned."
                     ),
                     timeout=3.0,
