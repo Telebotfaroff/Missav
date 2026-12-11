@@ -165,8 +165,6 @@ class MediaBot:
             "/dl1p — Randomly process 1PORN model pages",
             "/dlne — Randomly process Neporn model pages",
             "/dlwp — Randomly process WatchPorn model pages",
-            "/dlwp — Randomly process WatchPorn model pages",
-            "/dlwp — Randomly process WatchPorn model pages",
             "/dlstop — Stop the model run after its current model",
             "",
             "**🤖 Automation**",
