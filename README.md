@@ -112,7 +112,8 @@ point used by Colab.
 In Botnext, use the repository ZIP with these settings:
 
 - Python: 3.12 (3.11+ is supported).
-- Install step: `uv pip install -r requirements.txt`.
+- Install step: `apt-get update && apt-get install -y ffmpeg && uv pip install -r requirements.txt`.
+- This installs the system `ffmpeg` and `ffprobe` executables required for video remuxing, thumbnail preparation and metadata probing. The Botnext build environment must allow `apt-get` package installation.
 - Start command: `python bot.py`.
 
 Keep `bot.py`, `requirements.txt`, `pyproject.toml`, and `src/` at the
@@ -120,7 +121,7 @@ top level of the uploaded ZIP. Do not upload a ZIP that contains an extra
 wrapping `Missav/` directory. Configure the required `BOT_TOKEN`, `API_ID`,
 and `API_HASH` environment variables in Botnext. Configure upload and backup
 channel IDs as needed. The bot also uses FFmpeg/ffprobe for video processing;
-the Botnext runtime must provide those executables for video delivery features.
+the Botnext runtime must provide those executables for video delivery features. The install step above installs them in the build environment.
 
 ## Google Colab
 
