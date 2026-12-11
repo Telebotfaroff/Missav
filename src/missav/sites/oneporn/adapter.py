@@ -9,6 +9,7 @@ from urllib.parse import urlencode, urljoin, urlparse
 from bs4 import BeautifulSoup, Tag
 
 from missav.core.downloader import DownloadResult, ProgressCallback, StreamingDownloader
+from missav.core.errors import SiteRequestError
 from missav.core.models import SearchPage, Video, VideoQuality
 from missav.sites.base import SiteAdapter
 
@@ -354,11 +355,45 @@ class OnePornAdapter(SiteAdapter):
         if video.site != self.site_id or quality not in video.qualities:
             raise ValueError("Selected quality must belong to a 1PORN video")
         _media_url(quality.url, video.url)
-        result = await StreamingDownloader(
+        downloader = StreamingDownloader(
             self.http, workers=32, range_chunk_size=2 * 1024 * 1024
-        ).download(
-            quality, destination, progress=progress, max_bytes=max_bytes
         )
+        try:
+            result = await downloader.download(
+                quality, destination, progress=progress, max_bytes=max_bytes
+            )
+        except SiteRequestError as exc:
+            # 1PORN /get_file URLs are short-lived signed links. Jobs can sit
+            # in the persistent queue long enough for the original URL to
+            # expire, so refresh the video page once on an expired/denied link.
+            response = getattr(getattr(exc, "__cause__", None), "response", None)
+            status_code = getattr(response, "status_code", None)
+            if status_code not in {403, 410}:
+                raise
+            refreshed = await self.get_video(video.url)
+            if not refreshed.qualities:
+                raise SiteRequestError(
+                    "1PORN download URL expired and the video page returned no media sources"
+                ) from exc
+            refreshed_quality = next(
+                (item for item in refreshed.qualities if item.label == quality.label),
+                None,
+            )
+            if refreshed_quality is None and len(refreshed.qualities) == 1:
+                refreshed_quality = refreshed.qualities[0]
+            if refreshed_quality is None:
+                available = ", ".join(item.label for item in refreshed.qualities)
+                raise SiteRequestError(
+                    f"1PORN download URL expired; could not match quality "
+                    f"{quality.label!r}. Available: {available}"
+                ) from exc
+            _media_url(refreshed_quality.url, refreshed.url)
+            result = await downloader.download(
+                refreshed_quality,
+                destination,
+                progress=progress,
+                max_bytes=max_bytes,
+            )
         with result.path.open("rb") as downloaded:
             header = downloaded.read(12)
         if len(header) < 8 or header[4:8] != b"ftyp":
