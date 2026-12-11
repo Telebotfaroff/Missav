@@ -1695,7 +1695,6 @@ class MediaBot:
                 outcomes.append("FileNext")
                 await update_upload_status("FileNext", "📨 Upload complete · posting link…", force=True)
                 # WZGram/Pyrogram default Markdown parse mode renders the branded FileNext card.
-                safe_caption_title = re.sub(r"([_*`\[]) ", r"\\\1 ", video.title)
                 safe_caption_title = re.sub(r"([_*`\[\]])", r"\\\1", video.title)
                 link_caption = (
                     "☁️ **[DEVX](https://t.me/lokidevx)** **· FILENEXT VIDEO**\n\n"
