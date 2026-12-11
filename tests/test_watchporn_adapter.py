@@ -78,6 +78,8 @@ async def test_watchporn_detail_extracts_player_sources_and_metadata():
     assert video.people == ("Sample Model",)
     assert [item.label for item in video.qualities] == ["720p", "1080p"]
     assert all(item.headers["Referer"] == video.url for item in video.qualities)
+    assert all(item.headers["Origin"] == "https://watchporn.to" for item in video.qualities)
+    assert all(item.headers["Accept-Encoding"] == "identity" for item in video.qualities)
 
 
 def test_watchporn_pagination_follows_next_page():
