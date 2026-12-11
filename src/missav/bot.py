@@ -489,7 +489,9 @@ class MediaBot:
                 "• Send a video URL for one video.\n"
                 "• Send a people/collection/category/listing URL for a batch.\n"
                 "• Choose a result, then choose its quality.\n"
-                "• Use /queue to monitor queued, active, completed and failed jobs."
+                "• Use /queue to monitor queued, active, completed and failed jobs.\n"
+                "• Use /dl1p or /dlne to process all discovered models in random order, one model at a time.\n"
+                "• Use /dlstop to stop after the current model finishes."
             )
 
         @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "sites", "site", "upload", "cancel", "queue", "watch", "watches", "unwatch", "auto", "dl1p", "dlne", "dlstop"]))
@@ -1674,6 +1676,12 @@ class MediaBot:
             log.info("Missav bot started; sites=%s", ", ".join(self.registry.list_sites()))
             await asyncio.Event().wait()
         finally:
+            if self._model_run_task and not self._model_run_task.done():
+                self._model_run_task.cancel()
+                try:
+                    await self._model_run_task
+                except asyncio.CancelledError:
+                    pass
             if self._scanner_task:
                 self._scanner_task.cancel()
                 try:
