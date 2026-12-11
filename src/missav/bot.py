@@ -22,7 +22,7 @@ from missav.sites.neporn.adapter import NepornAdapter
 from missav.sites.oneporn.adapter import OnePornAdapter
 
 log = logging.getLogger(__name__)
-URL_RE = re.compile(r"https?://\S+", re.IGNORECASEGNORECASE)
+URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 
 
 class MediaBot:
