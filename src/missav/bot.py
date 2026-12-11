@@ -1500,7 +1500,6 @@ class MediaBot:
             width = int(media["width"])
             height = int(media["height"])
             size_bytes = int(media["size_bytes"])
-            codec = str(media.get("video_codec") or "unknown")
             resolution = f"{width}×{height}"
             duration_text = f"{duration // 3600:02d}:{(duration % 3600) // 60:02d}:{duration % 60:02d}" if duration >= 3600 else f"{duration // 60:02d}:{duration % 60:02d}"
             size_text = f"{size_bytes / (1024 * 1024):.2f} MiB"
@@ -1580,7 +1579,7 @@ class MediaBot:
                         caption=link_caption,
                         parse_mode="markdown",
                     )
-                except Exception:
+                except Exception:  # noqa: BLE001 - fall back to a text link if photo posting fails
                     await self.app.send_message(
                         chat_id=file_next_chat_id,
                         text=link_caption,
