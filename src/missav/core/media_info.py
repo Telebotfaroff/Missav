@@ -6,10 +6,10 @@ import asyncio
 import json
 import re
 import shutil
-
-import imageio_ffmpeg
 from pathlib import Path
 from typing import Any
+
+import imageio_ffmpeg
 
 
 def _ffmpeg_executable() -> str:
