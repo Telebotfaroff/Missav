@@ -255,6 +255,52 @@ class MediaBot:
                 "Scan interval: 15 minutes · Maximum 2 pages per saved source per cycle."
             )
 
+        @self.app.on_callback_query(filters.regex(r"^watches$"))
+        async def watches_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            watches = await asyncio.to_thread(
+                self.job_store.list_watches, owner_id=query.from_user.id
+            )
+            await query.answer()
+            if not watches:
+                return await query.message.edit_text("No saved pages yet. Send /watch URL to add one.")
+            lines = ["👁 **SAVED PAGES**"]
+            for watch in watches:
+                lines.append(f"#{watch.id} · {watch.site.upper()} · {watch.url}")
+            lines.append("\nUse /unwatch ID to remove a page.")
+            await query.message.edit_text("\n".join(lines), disable_web_page_preview=True)
+
+        @self.app.on_callback_query(filters.regex(r"^auto$"))
+        async def auto_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            enabled = await asyncio.to_thread(self.job_store.automation_enabled)
+            await query.answer()
+            await query.message.edit_text(
+                f"🤖 **Automatic scanning: {'ON' if enabled else 'OFF'}**\n"
+                "Scan interval: 15 minutes · Up to 2 pages per saved source per cycle.",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("▶️ Enable", callback_data="autoset:on"),
+                     InlineKeyboardButton("⏸ Disable", callback_data="autoset:off")],
+                    [InlineKeyboardButton("👁 Saved pages", callback_data="watches")],
+                ]),
+            )
+
+        @self.app.on_callback_query(filters.regex(r"^autoset:"))
+        async def auto_set_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            enabled = query.data.endswith(":on")
+            await asyncio.to_thread(self.job_store.set_automation_enabled, enabled)
+            if enabled:
+                self._scanner_wakeup.set()
+            await query.answer("Automatic scanning enabled." if enabled else "Automatic scanning disabled.")
+            await query.message.edit_text(
+                f"🤖 **Automatic scanning: {'ON' if enabled else 'OFF'}**\n"
+                "Use /watch URL to save pages and /watches to manage them."
+            )
+
         @self.app.on_message(filters.private & filters.command("sites"))
         async def sites_handler(_client, message):
             if not self._allowed(message.from_user.id):
