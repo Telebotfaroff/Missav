@@ -358,8 +358,7 @@ class MediaBot:
             await query.message.edit_text(
                 "📤 **Set upload channel**\n\nSend the channel ID (for example -1001234567890) "
                 "or public username (@channelname). You can also forward a text post from a private channel.\n\n"
-                "The bot must be an administrator with post permission."
-                ,
+                "The bot must be an administrator with post permission.",
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton("✖️ Cancel setup", callback_data="upload_setup_cancel")
                 ]]),
