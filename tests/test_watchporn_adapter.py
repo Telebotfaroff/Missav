@@ -67,8 +67,7 @@ async def test_watchporn_detail_extracts_player_sources_and_metadata():
     </head><body>
       <h1>Scene title</h1>
       <a href="/models/sample-model/">Sample Model</a>
-      <video><source src="https://cdn.example/video_720p.mp4" label="720p"></video>
-      <script>player.setup({sources:[{file:"https://cdn.example/video_1080p.mp4",label:"1080p"}]});</script>
+      <script>var player = { video_url: "https://watchporn.to/get_file/5/token/172000/172697/172697_720p.mp4", video_alt_url: "https://watchporn.to/get_file/5/token/172000/172697/172697_1080p.mp4" };</script>
     </body></html>
     """
     http = FakeHttp([FakeResponse(html, "https://watchporn.to/video/12/sample/")])
@@ -77,8 +76,9 @@ async def test_watchporn_detail_extracts_player_sources_and_metadata():
     assert video.thumbnail == "https://images.example/poster.webp"
     assert video.people == ("Sample Model",)
     assert [item.label for item in video.qualities] == ["720p", "1080p"]
+    assert "/get_file/" in video.qualities[0].url
     assert all(item.headers["Referer"] == video.url for item in video.qualities)
-    assert all(item.headers["Origin"] == "https://watchporn.to" for item in video.qualities)
+    assert all(item.headers["User-Agent"] == "Mozilla/5.0" for item in video.qualities)
     assert all(item.headers["Accept-Encoding"] == "identity" for item in video.qualities)
 
 
