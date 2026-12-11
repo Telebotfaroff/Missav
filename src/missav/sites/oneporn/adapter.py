@@ -106,9 +106,10 @@ def _player_qualities(soup: BeautifulSoup, page_url: str) -> list[VideoQuality]:
             continue
         normalized = raw.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
         for match in re.finditer(r"""https?://[^\s"'<>\\]+?\.mp4(?:\?[^\s"'<>\\]*)?""", normalized, re.I):
-            left = max(0, match.start() - 300)
             right = min(len(normalized), match.end() + 180)
-            context = normalized[left:right]
+            # Start at this source URL so a previous source's quality label
+            # cannot leak into the current MP4 variant.
+            context = normalized[match.start():right]
             label_match = re.search(
                 r"""(?:label|quality|res|resolution)\s*[:=]\s*['"]?((?:2160|1440|1080|960|720|540|480|360|240)p?)""",
                 context,
@@ -229,6 +230,7 @@ class OnePornAdapter(SiteAdapter):
             '.pager a[href]',
             '.pages a[href]',
             '[class*="pagination" i] a[href]',
+            '[data-pagination] a[href]',
         )
         nodes: list[Tag] = []
         for selector in pager_selectors:
