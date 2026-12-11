@@ -1783,6 +1783,7 @@ class MediaBot:
                     BotCommand("auto", "Automatic scanning: on/off/status"),
                     BotCommand("dl1p", "Random 1PORN model downloads"),
                     BotCommand("dlne", "Random Neporn model downloads"),
+                    BotCommand("dlwp", "Random WatchPorn model downloads"),
                     BotCommand("dlstop", "Stop the current model run"),
                     BotCommand("cancelall", "Owner: cancel all active and queued jobs"),
                 ])
