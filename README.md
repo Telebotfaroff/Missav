@@ -25,6 +25,7 @@ Each site has its own adapter. The bot does not register or query any other webs
 - Automatic retries and recovery of interrupted jobs after a bot-process restart.
 - Scheduled watchlist scanning for saved Neporn and 1PORN pages; new videos enter the same queue. The scanner first builds a baseline of existing catalog entries so enabling auto mode does not enqueue the entire back-catalog.
 - Scanner runs every 15 minutes, checks up to two pages per saved source per cycle, and persists its pagination cursor.
+- Random model-directory runs for each site: profile order is shuffled, videos are queued one model at a time, and the workflow waits for that model's queued Telegram uploads to reach a terminal state before moving on. Source-scoped duplicate protection remains active.
 - Download progress and Telegram upload through WZGram.
 - Interactive `/upload` settings and a home-screen button to add, change or remove the shared upload channel; the selection persists in `bot-settings.json` and is included in Telegram state backups.
 - Optional owner allow-list using `OWNER_IDS`.
@@ -69,6 +70,9 @@ python -m missav
 - `/sites` — enabled sites.
 - `/upload` — add, change or remove the shared upload destination.
 - `/queue` — queued, running, completed and failed jobs.
+- `/dl1p` — discover model profiles on 1PORN, randomize their order, download every paginated video for one model, wait for its Telegram uploads to finish, then continue to the next model.
+- `/dlne` — the same sequential random-model workflow for Neporn.
+- `/dlstop` — stop the random-model run after the current model finishes.
 - `/watch URL` — save a supported source listing page for scheduled scanning.
 - `/watches` — list your saved pages.
 - `/unwatch ID` — remove a saved page.
