@@ -358,8 +358,21 @@ class MediaBot:
             await query.message.edit_text(
                 "📤 **Set upload channel**\n\nSend the channel ID (for example -1001234567890) "
                 "or public username (@channelname). You can also forward a text post from a private channel.\n\n"
-                "The bot must be an administrator with post permission. Send /cancel to leave."
+                "The bot must be an administrator with post permission."
+                ,
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("✖️ Cancel setup", callback_data="upload_setup_cancel")
+                ]]),
             )
+
+        @self.app.on_callback_query(filters.regex(r"^upload_setup_cancel$"))
+        async def upload_setup_cancel_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            self._pending_upload_channel.discard(query.from_user.id)
+            self._pending_filenext_channel.discard(query.from_user.id)
+            await query.answer("Channel setup cancelled.")
+            await self._show_upload_settings(query.message, edit=True)
 
         @self.app.on_callback_query(filters.regex(r"^upload_clear$"))
         async def upload_clear_callback(_client, query):
@@ -392,7 +405,10 @@ class MediaBot:
             await query.message.edit_text(
                 "☁️ **Set FileNext link channel**\n\nSend the channel ID (-100...) or @username. "
                 "You can also forward a post from a private channel. The bot must be an administrator "
-                "with permission to post. Send /cancel to leave."
+                "with permission to post.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("✖️ Cancel setup", callback_data="upload_setup_cancel")
+                ]]),
             )
 
         @self.app.on_callback_query(filters.regex(r"^filenext_clear$"))
