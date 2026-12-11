@@ -46,7 +46,7 @@ def _player_urls(html: str) -> tuple[str | None, str | None]:
     """Read the exact player fields used by WatchPorn's page bootstrap."""
     def value(key: str) -> str | None:
         match = re.search(
-            rf"""\\b{re.escape(key)}\\s*:\\s*['"]([^'"]+)""",
+            r"\b" + re.escape(key) + r"\s*:\s*['\"]([^'\"]+)",
             html,
             re.IGNORECASE,
         )
