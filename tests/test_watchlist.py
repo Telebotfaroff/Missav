@@ -43,3 +43,23 @@ def test_automation_setting_and_due_watch_cursor(tmp_path):
     assert saved.cursor_url == cursor
     assert saved.last_scanned_at is not None
     assert store.due_watches(interval_seconds=900) == []
+
+
+
+def test_watch_baseline_tracks_existing_video_ids(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite3")
+    watch, _ = store.add_watch(
+        site="neporn",
+        url="https://neporn.com/models/baseline/",
+        owner_id=999,
+    )
+    assert watch.baseline_complete is False
+
+    inserted = store.mark_watch_videos_seen(watch.id, ["old-1", "old-2", "old-2"])
+    assert inserted == 2
+    assert store.mark_watch_video_seen(watch.id, "old-1") is False
+    assert store.mark_watch_video_seen(watch.id, "new-1") is True
+
+    store.complete_watch_baseline(watch.id)
+    saved = store.list_watches(owner_id=999)[0]
+    assert saved.baseline_complete is True
