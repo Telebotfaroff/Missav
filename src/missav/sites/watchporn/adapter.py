@@ -57,10 +57,16 @@ def _extract_qualities(soup: BeautifulSoup, page_url: str) -> tuple[VideoQuality
         if absolute in seen:
             return
         seen.add(absolute)
+        page_origin = f"{urlparse(page_url).scheme}://{urlparse(page_url).netloc}"
         found.append(VideoQuality(
             label.strip() or _quality_label(absolute, context),
             absolute,
-            headers={"Referer": page_url},
+            headers={
+                "Referer": page_url,
+                "Origin": page_origin,
+                "Accept": "video/mp4,video/*;q=0.9,*/*;q=0.8",
+                "Accept-Encoding": "identity",
+            },
         ))
 
     for node in soup.select("video source, source, a[href], [data-src], [data-file], [data-video]"):
@@ -268,8 +274,10 @@ class WatchPornAdapter(SiteAdapter):
         if video.site != self.site_id or quality not in video.qualities:
             raise ValueError("Selected quality must belong to a WatchPorn video")
         _media_url(quality.url, video.url)
+        # WatchPorn's /get_file endpoint may reject HTTP Range probes with 403.
+        # Use a browser-style sequential GET instead of probing/chunking it.
         result = await StreamingDownloader(
-            self.http, workers=32, range_chunk_size=2 * 1024 * 1024
+            self.http, workers=1, range_chunk_size=2 * 1024 * 1024
         ).download(quality, destination, progress=progress, max_bytes=max_bytes)
         with result.path.open("rb") as downloaded:
             header = downloaded.read(12)
