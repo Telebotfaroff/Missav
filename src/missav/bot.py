@@ -1777,9 +1777,9 @@ class MediaBot:
         except Exception as exc:
             log.exception("Download/upload failed")
             await edit_status(
-                f"❌ TRANSFER FAILED\\n"
-                f"━━━━━━━━━━━━━━━━━━\\n"
-                f"🎬 {video.title}\\n"
+                f"❌ TRANSFER FAILED\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"🎬 {video.title}\n"
                 f"⚠️ {type(exc).__name__}: {str(exc)[:500]}",
                 force=True,
             )
@@ -1863,10 +1863,10 @@ class MediaBot:
             if now - last_update >= 10:
                 await self._edit_model_status(
                     status,
-                    f"🎬 **MODEL IN PROGRESS**\\n"
-                    f"👤 {model_name}\\n"
-                    f"⏳ Waiting for Telegram queue\\n"
-                    f"✅ Completed: {completed} · ⏳ Remaining: {len(pending)} · ❌ Failed: {failed}\\n"
+                    f"🎬 **MODEL IN PROGRESS**\n"
+                    f"👤 {model_name}\n"
+                    f"⏳ Waiting for Telegram queue\n"
+                    f"✅ Completed: {completed} · ⏳ Remaining: {len(pending)} · ❌ Failed: {failed}\n"
                     "Use /dlstop to finish this model and stop before the next one."
                 )
                 last_update = now
