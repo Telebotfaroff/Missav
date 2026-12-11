@@ -61,6 +61,10 @@ class MediaBot:
         self._backup_task: asyncio.Task | None = None
         self._settings_path = self.download_dir / "bot-settings.json"
         self._user_settings = self._load_user_settings()
+        saved_upload_chat = self._user_settings.get("__global__", {}).get("upload_chat_id")
+        if saved_upload_chat:
+            self.upload_chat_id = int(saved_upload_chat) if str(saved_upload_chat).lstrip("-").isdigit() else str(saved_upload_chat)
+        self._pending_upload_channel: set[int] = set()
         self.backup_manager = (
             TelegramBackupManager(
                 app=None,
@@ -92,15 +96,22 @@ class MediaBot:
         try:
             data = json.loads(self._settings_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
-                return {
-                    str(user_id): {"search_site": value.get("search_site", "both")}
-                    for user_id, value in data.items()
-                    if isinstance(value, dict)
-                    and value.get("search_site", "both") in {"both", "neporn", "1porn"}
-                }
+                settings: dict[str, dict[str, str]] = {}
+                global_settings = data.get("__global__", {})
+                if isinstance(global_settings, dict) and global_settings.get("upload_chat_id"):
+                    settings["__global__"] = {"upload_chat_id": str(global_settings["upload_chat_id"])}
+                for user_id, value in data.items():
+                    if user_id != "__global__" and isinstance(value, dict) and value.get("search_site", "both") in {"both", "neporn", "1porn"}:
+                        settings[str(user_id)] = {"search_site": value.get("search_site", "both")}
+                return settings
         except (OSError, json.JSONDecodeError):
             pass
         return {}
+
+    def _save_settings(self) -> None:
+        temporary = self._settings_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(self._user_settings, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(self._settings_path)
 
     def _default_search_site(self, user_id: int) -> str:
         return self._user_settings.get(str(user_id), {}).get("search_site", "both")
@@ -109,12 +120,15 @@ class MediaBot:
         if site not in {"both", "neporn", "1porn"}:
             raise ValueError("Unsupported search site")
         self._user_settings[str(user_id)] = {"search_site": site}
-        temporary = self._settings_path.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps(self._user_settings, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        temporary.replace(self._settings_path)
+        self._save_settings()
+
+    def _set_upload_chat_id(self, chat_id: int | str | None) -> None:
+        self.upload_chat_id = chat_id
+        if chat_id is None:
+            self._user_settings.pop("__global__", None)
+        else:
+            self._user_settings["__global__"] = {"upload_chat_id": str(chat_id)}
+        self._save_settings()
 
     @staticmethod
     def _site_label(site: str) -> str:
@@ -129,6 +143,7 @@ class MediaBot:
                 [InlineKeyboardButton("🔎 Search all sites", callback_data="search:all"),
                  InlineKeyboardButton("🌐 Sites", callback_data="sites")],
                 [InlineKeyboardButton("⚙️ Search site settings", callback_data="site_settings")],
+                [InlineKeyboardButton("📤 Upload channel", callback_data="upload_settings")],
                 [InlineKeyboardButton("📋 Download queue", callback_data="queue")],
                 [InlineKeyboardButton("👁 Saved pages", callback_data="watches"),
                  InlineKeyboardButton("🤖 Auto scan", callback_data="auto")],
@@ -139,6 +154,39 @@ class MediaBot:
                 "media, people, collection, category or listing URL to start downloading.",
                 reply_markup=keyboard,
             )
+
+        @self.app.on_message(filters.private & filters.command("upload"))
+        async def upload_settings_command(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+            await self._show_upload_settings(message)
+
+        @self.app.on_callback_query(filters.regex(r"^upload_settings$"))
+        async def upload_settings_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            await query.answer()
+            await self._show_upload_settings(query.message, edit=True)
+
+        @self.app.on_callback_query(filters.regex(r"^upload_set$"))
+        async def upload_set_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            self._pending_upload_channel.add(query.from_user.id)
+            await query.answer()
+            await query.message.edit_text(
+                "📤 **Set upload channel**\n\nSend the channel ID (for example -1001234567890) "
+                "or public username (@channelname). You can also forward a post from a private channel.\n\n"
+                "The bot must be an administrator with post permission. Send /cancel to leave."
+            )
+
+        @self.app.on_callback_query(filters.regex(r"^upload_clear$"))
+        async def upload_clear_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            self._set_upload_chat_id(None)
+            await query.answer("Upload channel cleared.")
+            await self._show_upload_settings(query.message, edit=True)
 
         @self.app.on_message(filters.private & filters.command("queue"))
         async def queue_handler(_client, message):
@@ -403,11 +451,13 @@ class MediaBot:
                 "• Use /queue to monitor queued, active, completed and failed jobs."
             )
 
-        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "sites", "site", "queue", "watch", "watches", "unwatch", "auto"]))
+        @self.app.on_message(filters.private & filters.text & ~filters.command(["start", "help", "sites", "site", "upload", "cancel", "queue", "watch", "watches", "unwatch", "auto"]))
         async def text_handler(_client, message):
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
             text = (message.text or "").strip()
+            if message.from_user.id in self._pending_upload_channel:
+                return await self._handle_upload_channel_input(message, text)
             pending_token = self._pending_batch_counts.get(message.from_user.id)
             if pending_token:
                 pending_page = self._pages.get(pending_token)
@@ -848,6 +898,59 @@ class MediaBot:
             headers=raw_quality.get("headers") or {},
         )
         return video, quality
+
+    async def _show_upload_settings(self, message, *, edit: bool = False) -> None:
+        current = str(self.upload_chat_id) if self.upload_chat_id is not None else "Not configured"
+        rows = [[InlineKeyboardButton("➕ Add / change channel", callback_data="upload_set")]]
+        if self.upload_chat_id is not None:
+            rows.append([InlineKeyboardButton("🗑 Remove channel", callback_data="upload_clear")])
+        body = (
+            "📤 **UPLOAD DESTINATION**\n\n"
+            f"Current channel: {current}\n\n"
+            "Both websites and automatic scans use this shared channel. "
+            "The bot must be an administrator there with permission to post."
+        )
+        markup = InlineKeyboardMarkup(rows)
+        if edit:
+            await message.edit_text(body, reply_markup=markup)
+        else:
+            await message.reply_text(body, reply_markup=markup)
+
+    async def _handle_upload_channel_input(self, message, text: str) -> None:
+        user_id = message.from_user.id
+        if text.startswith("/"):
+            return await message.reply_text("Send a channel ID/username or /cancel.")
+        forwarded_chat = getattr(message, "forward_from_chat", None)
+        chat_id = getattr(forwarded_chat, "id", None)
+        if chat_id is None:
+            value = text.strip()
+            if not (value.startswith("@") or value.lstrip("-").isdigit()):
+                return await message.reply_text("Send a numeric channel ID or @username, or /cancel.")
+            chat_id = int(value) if value.lstrip("-").isdigit() else value
+        try:
+            chat = await self.app.get_chat(chat_id)
+            me = await self.app.get_me()
+            member = await self.app.get_chat_member(chat.id, me.id)
+            status = str(getattr(member, "status", "")).lower()
+            if status not in {"administrator", "creator", "chatmemberstatus.administrator", "chatmemberstatus.owner"}:
+                return await message.reply_text(
+                    "⚠️ The bot is not an administrator in that channel. Add it as an admin with post permission, then try again."
+                )
+            resolved_id = int(chat.id)
+            self._set_upload_chat_id(resolved_id)
+            self._pending_upload_channel.discard(user_id)
+            title = getattr(chat, "title", None) or getattr(chat, "username", None) or str(resolved_id)
+            await message.reply_text(
+                f"✅ **Upload channel saved**\n\n📣 {title}\n🆔 {resolved_id}\n\n"
+                "All new uploads and automatic scans will use this channel."
+            )
+            await self._show_upload_settings(message)
+        except Exception as exc:
+            log.exception("Could not validate upload channel")
+            await message.reply_text(
+                f"❌ Could not access or validate that channel ({type(exc).__name__}). "
+                "Check that the bot is an admin and try again."
+            )
 
     async def _enqueue_job(
         self,
