@@ -74,6 +74,7 @@ python -m missav
 - `/queue` — queued, running, completed and failed jobs.
 - `/dl1p` — discover model profiles on 1PORN, randomize their order, download every paginated video for one model, wait for its Telegram uploads to finish, then continue to the next model.
 - `/dlne` — the same sequential random-model workflow for Neporn.
+- `/dlwp` — the same sequential random-model workflow for WatchPorn.
 - `/dlstop` — stop the random-model run after the current model finishes.
 - `/cancelall` — immediately cancel the active transfer and every queued/running job, stop random-model runs, and pause automatic scanning. Use `/auto on` to resume scheduled scanning.
 - `/watch URL` — save a supported source listing page for scheduled scanning.
