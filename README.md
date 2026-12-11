@@ -1,4 +1,4 @@
-# Neporn + 1PORN Telegram Bot
+# Multi-source Media Telegram Bot
 
 [![Open in Google Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Telebotfaroff/Missav/blob/main/notebooks/Run_Media_Bot_Colab.ipynb)
 
@@ -15,14 +15,13 @@ Each site has its own adapter. The bot does not register or query any other webs
 
 - Search both websites with one query.
 - Send an individual video URL to load its available qualities.
-- Send a model, studio/channel, category or listing URL to scan its video cards.
+- Send a people, collection, category or listing URL to scan its media entries.
 - Select an individual result or download all videos found on the scanned pages. Batch downloads let you choose a preferred quality, with automatic fallback per video.
 - Parallel HTTP Range downloads with one aggregate progress callback; automatically falls back to sequential streaming when the origin does not advertise byte-range support.
 - Neporn defaults: 32 workers with 8 MiB ranges. 1PORN defaults: 32 workers with 2 MiB ranges.
 - Per-range retries, exact Content-Range/byte-count checks, atomic finalization and cleanup of incomplete files.
 - Persistent SQLite job queue shared by individual and batch downloads.
-- Cross-site duplicate detection using normalized JAV catalogue codes (for example, `ABP-00123` and `ABP_00123` resolve to the same identity), so the same release found on Neporn and 1PORN is queued only once.
-- Existing queue history is backfilled with catalogue identities during the database migration; videos without a recognizable catalogue code retain site-specific ID/URL deduplication.
+- Duplicate protection uses source-scoped IDs/URLs by default. Cross-source deduplication is enabled only when an adapter supplies an explicit shared media identity; the core never guesses identity from titles, filenames or URL patterns.
 - Automatic retries and recovery of interrupted jobs after a bot-process restart.
 - Scheduled watchlist scanning for saved Neporn and 1PORN pages; new videos enter the same queue. The scanner first builds a baseline of existing catalog entries so enabling auto mode does not enqueue the entire back-catalog.
 - Scanner runs every 15 minutes, checks up to two pages per saved source per cycle, and persists its pagination cursor.
@@ -69,12 +68,12 @@ python -m missav
 - `/help` — usage help.
 - `/sites` — enabled sites.
 - `/queue` — queued, running, completed and failed jobs.
-- `/watch URL` — save a Neporn or 1PORN listing/model/channel page for scheduled scanning.
+- `/watch URL` — save a supported source listing page for scheduled scanning.
 - `/watches` — list your saved pages.
 - `/unwatch ID` — remove a saved page.
 - `/auto on|off|status` — control scheduled scanning.
 
-Send a search phrase to search both sites. Send a supported Neporn or 1PORN URL to scan a page or load a video.
+Send a search phrase to search both configured sources. Send a supported source URL to scan a page or load a media item.
 
 ## Project layout
 
