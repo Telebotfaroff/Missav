@@ -153,7 +153,7 @@ async def prepare_website_thumbnail(
     timeout: float = 30.0,
 ) -> Path:
     """Normalize a website post image into a Telegram-compatible JPEG thumbnail."""
-    executable = shutil.which("ffmpeg")
+    executable = _ffmpeg_executable()
     if not image_data:
         raise ValueError("Website thumbnail response was empty.")
     output = Path(thumbnail_path)
@@ -205,7 +205,7 @@ async def prepare_filenext_thumbnail(
     much larger image. Keep up to 1600px on the longest edge and use high JPEG
     quality so the channel post does not look soft or pixelated.
     """
-    executable = shutil.which("ffmpeg")
+    executable = _ffmpeg_executable()
     if not image_data:
         raise ValueError("Website poster response was empty.")
     output = Path(thumbnail_path)
@@ -252,7 +252,7 @@ async def generate_video_thumbnail(
     timeout: float = 45.0,
 ) -> Path:
     """Create a Telegram-compatible JPEG thumbnail (max 320px, under 200 KiB)."""
-    executable = shutil.which("ffmpeg")
+    executable = _ffmpeg_executable()
     source = Path(video_path)
     output = Path(thumbnail_path)
     output.parent.mkdir(parents=True, exist_ok=True)
