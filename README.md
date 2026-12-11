@@ -55,7 +55,7 @@ python -m missav
 
 - `/start` — bot home screen.
 - `/help` — usage help.
-- `/sites` — enabled sites.
+- `/sites` — enabled sites.\n- `/queue` — queued, running, completed and failed jobs.
 
 Send a search phrase to search both sites. Send a supported Neporn or 1PORN URL to scan a page or load a video.
 
@@ -77,4 +77,4 @@ The existing live site diagnostics and bounded 1PORN speed benchmark are retaine
 
 ## Google Colab
 
-Open the notebook directly in Colab using the [Open in Google Colab](https://colab.research.google.com/github/Telebotfaroff/Missav/blob/main/notebooks/Run_Media_Bot_Colab.ipynb) link above, or open [`notebooks/Run_Media_Bot_Colab.ipynb`](notebooks/Run_Media_Bot_Colab.ipynb) manually. Run the setup cells once to clone `main`, install dependencies and enter Telegram credentials privately. Start the bot with the **Start bot** cell. To fetch the newest code later, run **Update bot from GitHub**; it pulls the latest `main`, updates the installed package and restarts only the bot process. Your Colab runtime and credentials stay in place, and downloaded files in `/content/missav-downloads` are preserved. You do not need to restart the Colab runtime. Keep the runtime connected while the bot is running; Colab is not an always-on host. Credentials are not saved in the notebook.
+Open the notebook directly in Colab using the [Open in Google Colab](https://colab.research.google.com/github/Telebotfaroff/Missav/blob/main/notebooks/Run_Media_Bot_Colab.ipynb) link above, or open [`notebooks/Run_Media_Bot_Colab.ipynb`](notebooks/Run_Media_Bot_Colab.ipynb) manually. Run the setup cells once to clone `main`, install dependencies and enter Telegram credentials privately. Start the bot with the **Start bot** cell. To fetch the newest code later, run **Update bot from GitHub**; it pulls the latest `main`, updates the installed package and restarts only the bot process. Your Colab runtime and credentials stay in place, and downloaded files plus the SQLite job queue in `/content/missav-downloads` are preserved across bot-process restarts. A full Colab runtime reset clears this local storage, so use persistent hosting or mounted storage for recovery across runtime resets. You do not need to restart the Colab runtime. Keep the runtime connected while the bot is running; Colab is not an always-on host. Credentials are not saved in the notebook.
