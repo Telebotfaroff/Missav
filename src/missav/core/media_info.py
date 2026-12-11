@@ -89,7 +89,7 @@ async def _probe_video_with_ffmpeg(
     detail = stderr.decode("utf-8", errors="replace")
     duration_match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", detail)
     video_match = re.search(
-        r"Video:\s*([^,\s]+).*?(\d{2,5})x(\d{2,5})(?=[,\s\[]),
+        r"Video:\s*([^,\s]+).*?(\d{2,5})x(\d{2,5})(?=[,\s\[])",
         detail,
     )
     if not duration_match or not video_match:
