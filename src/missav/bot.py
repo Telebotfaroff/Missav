@@ -1394,8 +1394,8 @@ class MediaBot:
                     ),
                     timeout=3.0,
                 )
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - cancellation status update is best-effort
+                log.debug("Could not update cancelled transfer status: %s", exc)
             raise
         except Exception as exc:
             log.exception("Download/upload failed")
