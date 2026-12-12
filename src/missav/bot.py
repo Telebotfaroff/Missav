@@ -1601,7 +1601,7 @@ class MediaBot:
             )
         try:
             await self._edit_telegram_status(batch["status"], text, disable_web_page_preview=True)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - status edits are best-effort
             log.debug("Bulk progress edit skipped: %s", exc)
         if finished >= total:
             for key, value in list(self._batch_runs.items()):
