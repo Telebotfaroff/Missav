@@ -85,3 +85,15 @@ def test_fresh_upload_client_is_stopped_when_upload_fails(monkeypatch, tmp_path)
     assert len(clients) == 1
     assert clients[0].events[0] == "start"
     assert clients[0].events[-1] == "stop"
+
+def test_installed_wzgram_accepts_ephemeral_upload_client_options():
+    client = bot_module.Client(
+        "missav-upload-client-constructor-test",
+        api_id=12345,
+        api_hash="0" * 32,
+        bot_token="123456:TEST_TOKEN",
+        workers=1,
+        no_updates=True,
+        in_memory=True,
+    )
+    assert client is not None
