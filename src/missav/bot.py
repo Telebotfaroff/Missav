@@ -48,6 +48,10 @@ class MediaBot:
         self.registry = SiteRegistry()
         self.registry.register(NepornAdapter(self.http))
         self.registry.register(OnePornAdapter(self.http))
+        self._bot_token = bot_token
+        self._api_id = api_id
+        self._api_hash = api_hash
+        self._telegram_upload_lock = asyncio.Lock()
         self.owner_ids = set(owner_ids)
         self.upload_chat_id = upload_chat_id
         self.upload_destination = os.getenv("DEFAULT_UPLOAD_DESTINATION", "telegram").strip().lower()
@@ -107,6 +111,37 @@ class MediaBot:
         if self.backup_manager is not None:
             self.backup_manager.app = self.app
         self._register_handlers()
+
+    async def _send_video_with_fresh_client(self, **kwargs):
+        """Upload one video through an isolated, short-lived MTProto client.
+
+        The command-handling client remains alive for updates and callbacks. The
+        temporary client does not fetch updates and keeps its auth session in
+        memory, so each queued video gets a clean media connection without
+        creating persistent session files.
+        """
+        async with self._telegram_upload_lock:
+            client = Client(
+                f"missav-upload-{uuid.uuid4().hex}",
+                api_id=self._api_id,
+                api_hash=self._api_hash,
+                bot_token=self._bot_token,
+                workers=4,
+                no_updates=True,
+                in_memory=True,
+            )
+            try:
+                await client.start()
+                log.info("Temporary Telegram upload connection established")
+                return await client.send_video(**kwargs)
+            finally:
+                try:
+                    await client.stop()
+                    log.info("Temporary Telegram upload connection closed")
+                except Exception:
+                    # A failed start may leave the client only partially initialized.
+                    # Cleanup is best-effort and must not hide the upload error.
+                    log.debug("Temporary Telegram upload client cleanup was incomplete", exc_info=True)
 
     def _allowed(self, user_id: int) -> bool:
         return not self.owner_ids or user_id in self.owner_ids
@@ -1799,7 +1834,7 @@ class MediaBot:
                         f"⬆️ {pct:.1f}% {progress_bar(pct)} · {current / (1024 * 1024):.1f}/{total / (1024 * 1024):.1f} MiB",
                     )
 
-                await self.app.send_video(
+                await self._send_video_with_fresh_client(
                     chat_id=telegram_chat_id,
                     video=str(target),
                     caption=video.title,
