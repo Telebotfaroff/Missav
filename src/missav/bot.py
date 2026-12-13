@@ -1513,17 +1513,15 @@ class MediaBot:
             batch = self._batch_runs.get(batch_id) if batch_id else None
             if batch:
                 batch["current"] = video.title
-                status = batch["status"]
                 await self._edit_batch_status(batch, active=True)
-            else:
-                status = await self.app.send_message(
-                    chat_id=job.payload["chat_id"],
-                    text=(
-                        f"📥 **Processing job #{job.id}**\n"
-                        f"🎬 {video.title}\n"
-                        f"🌐 {video.site.upper()} · {quality.label}"
-                    ),
-                )
+            status = await self.app.send_message(
+                chat_id=job.payload["chat_id"],
+                text=(
+                    f"📥 **Processing job #{job.id}**\\n"
+                    f"🎬 {video.title}\\n"
+                    f"🌐 {video.site.upper()} · {quality.label}"
+                ),
+            )
             await self._download_and_upload(
                 status, video, quality, reply=False, batch_info=batch,
                 upload_gate=upload_gate, download_ready=download_ready,
