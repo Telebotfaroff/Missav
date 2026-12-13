@@ -229,6 +229,7 @@ class MediaBot:
 
     def _load_global_delivery_settings(self) -> None:
         saved = self._user_settings.get("__global__", {})
+        self.progress_notifications = saved.get("progress_notifications", "1") != "0"
         if "upload_chat_id" in saved:
             telegram = saved.get("upload_chat_id", "")
             self.upload_chat_id = int(telegram) if telegram and str(telegram).lstrip("-").isdigit() else telegram or None
