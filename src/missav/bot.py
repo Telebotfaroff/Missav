@@ -1695,6 +1695,26 @@ class MediaBot:
             filled = max(0, min(width, int(percent / 100 * width)))
             return "▰" * filled + "▱" * (width - filled)
 
+        def format_eta(seconds: float | None) -> str:
+            if seconds is None or seconds < 0:
+                return "Calculating…"
+            seconds = int(seconds)
+            if seconds >= 3600:
+                return f"{seconds // 3600:02d}:{(seconds % 3600) // 60:02d}:{seconds % 60:02d}"
+            return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+        def transfer_line(current: int, total: int, started_at: float) -> str:
+            percent = current * 100 / total if total else 0.0
+            elapsed = max(0.001, time.monotonic() - started_at)
+            speed = current / elapsed if current > 0 else 0.0
+            remaining = max(0, total - current) / speed if speed > 0 and total else None
+            return (
+                f"⬆️ **{percent:.1f}%** {progress_bar(percent)}\n"
+                f"📦 {current / (1024 * 1024):.1f} / {total / (1024 * 1024):.1f} MiB"
+                f"  ·  ⚡ {speed / (1024 * 1024):.2f} MiB/s\n"
+                f"⏱ ETA **{format_eta(remaining)}**"
+            )
+
         async def edit_status(text, *, force: bool = False) -> None:
             nonlocal last_edit
             # Render callable status text inside the lock so stale concurrent
@@ -1703,10 +1723,10 @@ class MediaBot:
                 if not self.progress_notifications and not force:
                     return
                 elapsed = time.monotonic() - last_edit
-                if elapsed < 6.0:
+                if elapsed < 4.0:
                     if not force:
                         return
-                    await asyncio.sleep(6.0 - elapsed)
+                    await asyncio.sleep(4.0 - elapsed)
                 rendered = text() if callable(text) else text
                 try:
                     await self._edit_telegram_status(status, rendered, disable_web_page_preview=True)
@@ -1737,7 +1757,7 @@ class MediaBot:
 
         def render_upload_status() -> str:
             lines = [
-                "📤 **UPLOAD CENTER**",
+                "📤 **UPLOAD CENTER**  ·  `LIVE`",
                 *(
                     [f"📦 **BULK** · {batch_info['completed'] + batch_info['failed']}/{batch_info['total']} finished"]
                     if batch_info else []
@@ -1869,13 +1889,13 @@ class MediaBot:
             failures: list[str] = []
 
             async def upload_telegram() -> None:
-                await update_upload_status("Telegram", "⏳ Preparing Telegram upload…", force=True)
+                await update_upload_status("Telegram", "⏳ Preparing upload…", force=True)
+                telegram_started_at = time.monotonic()
 
                 async def upload_progress(current, total, _progress_message):
-                    pct = current * 100 / total if total else 0.0
                     await update_upload_status(
                         "Telegram",
-                        f"⬆️ {pct:.1f}% {progress_bar(pct)} · {current / (1024 * 1024):.1f}/{total / (1024 * 1024):.1f} MiB",
+                        transfer_line(current, total, telegram_started_at),
                     )
 
                 await self._send_video_with_bot_client(
@@ -1902,12 +1922,9 @@ class MediaBot:
                 filenext_started_at = time.monotonic()
 
                 async def file_next_progress(current: int, total: int) -> None:
-                    pct = current * 100 / total if total else 0.0
-                    elapsed = max(0.001, time.monotonic() - filenext_started_at)
-                    speed_mib = current / elapsed / (1024 * 1024)
                     await update_upload_status(
                         "FileNext",
-                        f"⬆️ {pct:.1f}% {progress_bar(pct)} · {current / (1024 * 1024):.1f}/{total / (1024 * 1024):.1f} MiB · {speed_mib:.2f} MiB/s",
+                        transfer_line(current, total, filenext_started_at),
                     )
 
                 result = await self.filenext_uploader.upload(
