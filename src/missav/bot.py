@@ -70,6 +70,7 @@ class MediaBot:
         self.job_store = JobStore(self.download_dir / "jobs.sqlite3")
         self._telegram_notification_lock = asyncio.Lock()
         self._telegram_notification_last = 0.0
+        self._telegram_notification_blocked_until = 0.0
         self._queue_wakeup = asyncio.Event()
         self._queue_claim_lock = asyncio.Lock()
         self._batch_runs: dict[str, dict] = {}
@@ -85,6 +86,9 @@ class MediaBot:
         self._settings_path = self.download_dir / "bot-settings.json"
         self._user_settings = self._load_user_settings()
         self._load_global_delivery_settings()
+        self.progress_notifications = (
+            self._user_settings.get("__global__", {}).get("progress_notifications", "1") != "0"
+        )
         self._pending_upload_channel: set[int] = set()
         self._pending_filenext_channel: set[int] = set()
         self._pending_filenext_key: set[int] = set()
@@ -150,10 +154,30 @@ class MediaBot:
         """Serialize status edits and leave a small gap between Telegram notifications."""
         async with self._telegram_notification_lock:
             elapsed = time.monotonic() - self._telegram_notification_last
-            delay = max(0.0, float(os.getenv("TELEGRAM_NOTIFICATION_DELAY", "1.2")))
+            now = time.monotonic()
+            if now < self._telegram_notification_blocked_until:
+                return None
+            delay = max(4.0, float(os.getenv("TELEGRAM_NOTIFICATION_DELAY", "4")))
             if elapsed < delay:
                 await asyncio.sleep(delay - elapsed)
-            result = await message.edit_text(text, **kwargs)
+            try:
+                result = await message.edit_text(text, **kwargs)
+            except Exception as exc:
+                if type(exc).__name__ == "FloodWait":
+                    wait_seconds = (
+                        getattr(exc, "value", None)
+                        or getattr(exc, "x", None)
+                        or getattr(exc, "seconds", None)
+                    )
+                    if wait_seconds is not None:
+                        wait_seconds = max(1.0, float(wait_seconds))
+                        self._telegram_notification_blocked_until = time.monotonic() + wait_seconds
+                        log.warning(
+                            "Telegram notification cooldown activated for %.1fs; transfers continue",
+                            wait_seconds,
+                        )
+                        return None
+                raise
             self._telegram_notification_last = time.monotonic()
             return result
 
@@ -164,7 +188,7 @@ class MediaBot:
                 settings: dict[str, dict[str, str]] = {}
                 global_settings = data.get("__global__", {})
                 if isinstance(global_settings, dict):
-                    allowed_global = {"upload_chat_id", "upload_destination", "filenext_chat_id", "filenext_api_key"}
+                    allowed_global = {"upload_chat_id", "upload_destination", "filenext_chat_id", "filenext_api_key", "progress_notifications"}
                     saved_global = {
                         key: str(global_settings.get(key) or "")
                         for key in allowed_global if key in global_settings
@@ -223,6 +247,7 @@ class MediaBot:
             "upload_chat_id": str(self.upload_chat_id) if self.upload_chat_id is not None else "",
             "upload_destination": self.upload_destination,
             "filenext_chat_id": str(self.filenext_chat_id) if self.filenext_chat_id is not None else "",
+            "progress_notifications": "1" if self.progress_notifications else "0",
         })
         self._user_settings["__global__"] = saved
         self._save_settings()
@@ -248,6 +273,10 @@ class MediaBot:
         if destination in {"filenext", "both"} and not self.filenext_uploader.configured():
             raise ValueError("Set FILENEXT_API_KEY before enabling FileNext.")
         self.upload_destination = destination
+        self._save_global_delivery_settings()
+
+    def _set_progress_notifications(self, enabled: bool) -> None:
+        self.progress_notifications = bool(enabled)
         self._save_global_delivery_settings()
 
     def _has_delivery_destination(self) -> bool:
@@ -413,6 +442,17 @@ class MediaBot:
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
             await self._show_upload_settings(message)
+
+        @self.app.on_callback_query(filters.regex(r"^progress_notifications:(on|off)$"))
+        async def progress_notifications_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            enabled = query.data.endswith(":on")
+            self._set_progress_notifications(enabled)
+            await query.answer(
+                "Progress notifications enabled." if enabled else "Progress notifications paused."
+            )
+            await self._show_upload_settings(query.message, edit=True)
 
         @self.app.on_callback_query(filters.regex(r"^upload_settings$"))
         async def upload_settings_callback(_client, query):
@@ -1274,6 +1314,10 @@ class MediaBot:
             [InlineKeyboardButton("➕ Add / change Telegram channel", callback_data="upload_set")],
             [InlineKeyboardButton("🔑 Add / change FileNext API key", callback_data="filenext_key_set")],
             [InlineKeyboardButton("➕ Set FileNext link channel", callback_data="filenext_set")],
+            [InlineKeyboardButton(
+                ("🔔 Progress notifications: ON" if self.progress_notifications else "🔕 Progress notifications: OFF"),
+                callback_data=("progress_notifications:off" if self.progress_notifications else "progress_notifications:on"),
+            )],
         ]
         if self.upload_chat_id is not None:
             rows.append([InlineKeyboardButton("🗑 Remove Telegram channel", callback_data="upload_clear")])
@@ -1287,7 +1331,8 @@ class MediaBot:
             f"**Default destination:** {self.upload_destination.upper()}\n"
             f"**Telegram video channel:** {telegram_channel}\n"
             f"**FileNext API:** {api_status}\n"
-            f"**FileNext link channel:** {filenext_channel}\n\n"
+            f"**FileNext link channel:** {filenext_channel}\n"
+            f"**Progress notifications:** {'ON' if self.progress_notifications else 'OFF'}\n\n"
             "Add or change the API key here, or provide FILENEXT_API_KEY through the environment. "
             "A bot-saved key takes priority; removing it falls back to the environment key.\n\n"
             "Telegram sends the video to your Telegram channel. FileNext uploads the MP4 and posts "
@@ -1653,6 +1698,8 @@ class MediaBot:
             # Render callable status text inside the lock so stale concurrent
             # callbacks cannot overwrite a newer combined upload state.
             async with status_edit_lock:
+                if not self.progress_notifications and not force:
+                    return
                 elapsed = time.monotonic() - last_edit
                 if elapsed < 6.0:
                     if not force:
@@ -1672,18 +1719,13 @@ class MediaBot:
                         if wait_seconds is not None:
                             wait_seconds = max(0.0, float(wait_seconds))
                             log.warning(
-                                "Telegram progress edit was rate limited; retrying after %.1fs",
+                                "Telegram progress update suppressed for %.1fs; transfer continues",
                                 wait_seconds,
                             )
-                            await asyncio.sleep(wait_seconds + 0.25)
-                            try:
-                                rendered = text() if callable(text) else rendered
-                                await self._edit_telegram_status(status, rendered, disable_web_page_preview=True)
-                                last_edit = time.monotonic()
-                                return
-                            except Exception as retry_exc:  # noqa: BLE001
-                                log.debug("Progress edit retry skipped: %s", retry_exc)
-                                return
+                            self._telegram_notification_blocked_until = (
+                                time.monotonic() + wait_seconds
+                            )
+                            return
                     log.debug("Status edit skipped (rate limit or unchanged message): %s", exc)
 
         upload_states = {
