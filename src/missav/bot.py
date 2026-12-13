@@ -1168,29 +1168,45 @@ class MediaBot:
 
         status = await message.reply_text(
             f"📦 **BULK QUEUE**\n━━━━━━━━━━━━━━━━━━\n"
-            f"Preparing {len(page.items)} videos…"
+            f"Resolving the first video links…"
         )
         batch_id = uuid.uuid4().hex
-        added = 0
-        duplicates = 0
-        failed = 0
-        # Prevent the queue worker from claiming this batch before its shared
-        # progress message and final job count have been registered.
-        async with self._queue_claim_lock:
-            for video in page.items:
-                try:
+        batch = {
+            "status": status,
+            "total": 0,
+            "completed": 0,
+            "failed": 0,
+            "current": None,
+            "duplicates": 0,
+            "queue_errors": 0,
+            "producer_done": False,
+        }
+        self._batch_runs[batch_id] = batch
+        semaphore = asyncio.Semaphore(
+            max(1, min(12, int(os.getenv("METADATA_RESOLVER_WORKERS", "4"))))
+        )
+        counter_lock = asyncio.Lock()
+
+        async def resolve_one(video: Video) -> None:
+            try:
+                async with semaphore:
                     detail = await self.registry.get(video.site).get_video(video.url)
-                    if not detail.qualities:
-                        failed += 1
-                        continue
-                    quality = next(
-                        (
-                            item for item in detail.qualities
-                            if preferred_quality
-                            and item.label.casefold() == preferred_quality.casefold()
-                        ),
-                        detail.qualities[0],
-                    )
+                if not detail.qualities:
+                    async with counter_lock:
+                        batch["queue_errors"] += 1
+                    return
+                quality = next(
+                    (
+                        item for item in detail.qualities
+                        if preferred_quality
+                        and item.label.casefold() == preferred_quality.casefold()
+                    ),
+                    detail.qualities[0],
+                )
+                # Keep the claim lock only around the short enqueue + counter
+                # update. The network metadata request above never blocks the
+                # download worker.
+                async with self._queue_claim_lock:
                     _job, created = await self._enqueue_job(
                         detail,
                         quality,
@@ -1198,31 +1214,24 @@ class MediaBot:
                         batch_id=batch_id,
                     )
                     if created:
-                        added += 1
+                        batch["total"] += 1
                     else:
-                        duplicates += 1
-                except Exception:
-                    failed += 1
-                    log.exception("Could not queue batch item: %s", video.url)
+                        batch["duplicates"] += 1
+            except Exception:
+                async with counter_lock:
+                    batch["queue_errors"] += 1
+                log.exception("Could not queue batch item: %s", video.url)
 
-            if added:
-                self._batch_runs[batch_id] = {
-                    "status": status,
-                    "total": added,
-                    "completed": 0,
-                    "failed": 0,
-                    "current": None,
-                    "duplicates": duplicates,
-                    "queue_errors": failed,
-                }
-            await self._edit_telegram_status(status, 
-                f"📦 **BULK QUEUE READY**\n━━━━━━━━━━━━━━━━━━\n"
-                f"➕ Queued: {added}/{len(page.items)}\n"
-                f"♻️ Skipped duplicates: {duplicates}\n"
-                f"⚠️ Could not add: {failed}\n\n"
-                + ("Starting one shared live progress message…" if added else "No new videos to process.")
-            )
-            self._queue_wakeup.set()
+        await self._edit_telegram_status(
+            status,
+            f"📦 **BULK QUEUE**\n━━━━━━━━━━━━━━━━━━\n"
+            f"Resolving {len(page.items)} videos with up to "
+            f"{semaphore._value} metadata workers. Downloads start as links become ready."
+        )
+        await asyncio.gather(*(resolve_one(video) for video in page.items))
+        batch["producer_done"] = True
+        await self._edit_batch_status(batch)
+        self._queue_wakeup.set()
 
     @staticmethod
     def _video_payload(video: Video, quality: VideoQuality) -> dict:
@@ -1628,7 +1637,7 @@ class MediaBot:
                 f"✅ Completed: {completed}   ❌ Failed: {failed}\n"
                 f"⏳ Remaining: {max(0, total - finished)}"
             )
-        elif finished >= total:
+        elif batch.get("producer_done") and finished >= total:
             text = (
                 f"🏁 **BULK COMPLETE**\n━━━━━━━━━━━━━━━━━━\n"
                 f"📚 Total queued: {total}\n"
@@ -1643,14 +1652,15 @@ class MediaBot:
                 f"━━━━━━━━━━━━━━━━━━\n"
                 f"✅ Completed: {completed}\n"
                 f"❌ Failed: {failed}\n"
-                f"⏳ Remaining: {total - finished}"
+                f"⏳ Remaining: {max(0, total - finished)}"
                 + (f"\n🎬 Next: {batch['current']}" if batch.get("current") else "")
+                + ("\n🔎 Resolving more video links…" if not batch.get("producer_done") else "")
             )
         try:
             await self._edit_telegram_status(batch["status"], text, disable_web_page_preview=True)
         except Exception as exc:  # noqa: BLE001 - status edits are best-effort
             log.debug("Bulk progress edit skipped: %s", exc)
-        if finished >= total:
+        if batch.get("producer_done") and finished >= total:
             for key, value in list(self._batch_runs.items()):
                 if value is batch:
                     self._batch_runs.pop(key, None)
@@ -2146,16 +2156,26 @@ class MediaBot:
                     visited_pages.add(page_url)
                     page_count += 1
                     page = await self.registry.get(site).list_page(page_url)
+                    cards = []
                     for card in page.items:
                         identity = card.video_id or card.url
                         if identity in seen_videos:
                             continue
                         seen_videos.add(identity)
+                        cards.append(card)
+
+                    semaphore = asyncio.Semaphore(
+                        max(1, min(12, int(os.getenv("METADATA_RESOLVER_WORKERS", "4"))))
+                    )
+
+                    async def resolve_model_card(card) -> None:
+                        nonlocal model_errors
                         try:
-                            detail = await self.registry.get(site).get_video(card.url)
+                            async with semaphore:
+                                detail = await self.registry.get(site).get_video(card.url)
                             if not detail.qualities:
                                 model_errors += 1
-                                continue
+                                return
                             quality = max(detail.qualities, key=self._quality_rank)
                             job, _created = await self._enqueue_job(
                                 detail,
@@ -2166,6 +2186,11 @@ class MediaBot:
                         except Exception:
                             model_errors += 1
                             log.exception("Random model run could not queue %s", card.url)
+
+                    # Resolve this listing page concurrently. Each completed
+                    # detail is enqueued immediately, so the queue worker can
+                    # download it while remaining links/pages are still loading.
+                    await asyncio.gather(*(resolve_model_card(card) for card in cards))
                     page_url = page.next_url
 
                 total_models += 1
