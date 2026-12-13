@@ -444,6 +444,12 @@ class MediaBot:
                 return await message.reply_text("⛔ Access denied.")
             await self._show_upload_settings(message)
 
+        @self.app.on_message(filters.private & filters.command("notifications"))
+        async def notifications_command(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+            await self._show_notification_settings(message)
+
         @self.app.on_callback_query(filters.regex(r"^progress_notifications:(on|off)$"))
         async def progress_notifications_callback(_client, query):
             if not self._allowed(query.from_user.id):
@@ -453,7 +459,7 @@ class MediaBot:
             await query.answer(
                 "Progress notifications enabled." if enabled else "Progress notifications paused."
             )
-            await self._show_upload_settings(query.message, edit=True)
+            await self._show_notification_settings(query.message, edit=True)
 
         @self.app.on_callback_query(filters.regex(r"^upload_settings$"))
         async def upload_settings_callback(_client, query):
@@ -1303,6 +1309,25 @@ class MediaBot:
         )
         return video, quality
 
+    async def _show_notification_settings(self, message, *, edit: bool = False) -> None:
+        enabled = self.progress_notifications
+        body = (
+            "🔔 **NOTIFICATION SETTINGS**\\n\\n"
+            f"**Transfer progress notifications:** {'ON' if enabled else 'OFF'}\\n\\n"
+            "When OFF, routine download/upload progress updates are paused. "
+            "Transfers continue normally; final completion and failure messages remain enabled."
+        )
+        keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton(
+                "🔕 Turn OFF" if enabled else "🔔 Turn ON",
+                callback_data="progress_notifications:off" if enabled else "progress_notifications:on",
+            )
+        ]])
+        if edit:
+            await message.edit_text(body, reply_markup=keyboard)
+        else:
+            await message.reply_text(body, reply_markup=keyboard)
+
     async def _show_upload_settings(self, message, *, edit: bool = False) -> None:
         telegram_channel = str(self.upload_chat_id) if self.upload_chat_id is not None else "Not configured"
         filenext_channel = str(self.filenext_chat_id) if self.filenext_chat_id is not None else "Private chat fallback"
@@ -1315,10 +1340,6 @@ class MediaBot:
             [InlineKeyboardButton("➕ Add / change Telegram channel", callback_data="upload_set")],
             [InlineKeyboardButton("🔑 Add / change FileNext API key", callback_data="filenext_key_set")],
             [InlineKeyboardButton("➕ Set FileNext link channel", callback_data="filenext_set")],
-            [InlineKeyboardButton(
-                ("🔔 Progress notifications: ON" if self.progress_notifications else "🔕 Progress notifications: OFF"),
-                callback_data=("progress_notifications:off" if self.progress_notifications else "progress_notifications:on"),
-            )],
         ]
         if self.upload_chat_id is not None:
             rows.append([InlineKeyboardButton("🗑 Remove Telegram channel", callback_data="upload_clear")])
@@ -1333,7 +1354,6 @@ class MediaBot:
             f"**Telegram video channel:** {telegram_channel}\n"
             f"**FileNext API:** {api_status}\n"
             f"**FileNext link channel:** {filenext_channel}\n"
-            f"**Progress notifications:** {'ON' if self.progress_notifications else 'OFF'}\n\n"
             "Add or change the API key here, or provide FILENEXT_API_KEY through the environment. "
             "A bot-saved key takes priority; removing it falls back to the environment key.\n\n"
             "Telegram sends the video to your Telegram channel. FileNext uploads the MP4 and posts "
@@ -2334,6 +2354,7 @@ class MediaBot:
                     BotCommand("sites", "List available websites"),
                     BotCommand("site", "Set your default search site"),
                     BotCommand("upload", "Configure Telegram/FileNext/Both delivery"),
+                    BotCommand("notifications", "Turn progress notifications on/off"),
                     BotCommand("queue", "View download queue"),
                     BotCommand("watch", "Save a page: /watch URL"),
                     BotCommand("watches", "List saved pages"),
