@@ -1503,127 +1503,167 @@ class MediaBot:
             "Use /queue to monitor it."
         )
 
-    async def _process_queue(self) -> None:
-        while True:
-            async with self._queue_claim_lock:
-                job = await asyncio.to_thread(self.job_store.claim_next)
-            if job is None:
-                self._queue_wakeup.clear()
-                try:
-                    await asyncio.wait_for(self._queue_wakeup.wait(), timeout=3.0)
-                except TimeoutError:
-                    pass
-                continue
-
-            self._active_job_id = job.id
-            try:
-                video, quality = self._restore_job_media(job.payload)
-                batch_id = job.payload.get("batch_id")
-                batch = self._batch_runs.get(batch_id) if batch_id else None
-                if batch:
-                    batch["current"] = video.title
-                    status = batch["status"]
-                    await self._edit_batch_status(batch, active=True)
-                else:
-                    status = await self.app.send_message(
-                        chat_id=job.payload["chat_id"],
-                        text=(
-                            f"📥 **Processing job #{job.id}**\n"
-                            f"🎬 {video.title}\n"
-                            f"🌐 {video.site.upper()} · {quality.label}"
-                        ),
-                    )
-                await self._download_and_upload(
-                    status, video, quality, reply=False,
-                    batch_info=batch,
+    async def _run_queue_job(
+        self, job: Job, *, upload_gate: asyncio.Event, download_ready: asyncio.Event
+    ) -> None:
+        batch = None
+        try:
+            video, quality = self._restore_job_media(job.payload)
+            batch_id = job.payload.get("batch_id")
+            batch = self._batch_runs.get(batch_id) if batch_id else None
+            if batch:
+                batch["current"] = video.title
+                status = batch["status"]
+                await self._edit_batch_status(batch, active=True)
+            else:
+                status = await self.app.send_message(
+                    chat_id=job.payload["chat_id"],
+                    text=(
+                        f"📥 **Processing job #{job.id}**\n"
+                        f"🎬 {video.title}\n"
+                        f"🌐 {video.site.upper()} · {quality.label}"
+                    ),
                 )
+            await self._download_and_upload(
+                status, video, quality, reply=False, batch_info=batch,
+                upload_gate=upload_gate, download_ready=download_ready,
+            )
+            await asyncio.to_thread(self.job_store.set_status, job.id, "completed")
+            if batch:
+                batch["completed"] += 1
+                batch["current"] = None
+                await self._edit_batch_status(batch)
+            log.info("Queue job %s completed: %s", job.id, video.url)
+        except asyncio.CancelledError:
+            if self._cancel_current_job:
                 await asyncio.to_thread(
-                    self.job_store.set_status, job.id, "completed"
+                    self.job_store.set_status, job.id, "cancelled",
+                    error="Cancelled by /cancel",
+                )
+                log.info("Queue job %s cancelled by global command", job.id)
+                return
+            if self._queue_worker_shutdown:
+                await asyncio.to_thread(
+                    self.job_store.set_status, job.id, "queued",
+                    error="Worker stopped; job will resume after restart",
+                )
+                raise
+            error = "Transfer operation was cancelled unexpectedly"
+            if job.attempts < job.max_attempts:
+                await asyncio.to_thread(self.job_store.set_status, job.id, "queued", error=error)
+                log.warning("Queue job %s cancelled by transfer; retrying", job.id)
+                self._queue_wakeup.set()
+            else:
+                await asyncio.to_thread(self.job_store.set_status, job.id, "failed", error=error)
+                log.error("Queue job %s exhausted retries after cancellation", job.id)
+        except Exception as exc:
+            log.exception("Queue job %s failed", job.id)
+            if job.attempts < job.max_attempts:
+                await asyncio.to_thread(
+                    self.job_store.set_status, job.id, "queued",
+                    error=f"{type(exc).__name__}: {str(exc)[:400]}",
+                )
+                delay = min(30, 2 ** job.attempts)
+                log.warning("Retrying queue job %s in %ss", job.id, delay)
+                await asyncio.sleep(delay)
+                self._queue_wakeup.set()
+            else:
+                await asyncio.to_thread(
+                    self.job_store.set_status, job.id, "failed",
+                    error=f"{type(exc).__name__}: {str(exc)[:400]}",
                 )
                 if batch:
-                    batch["completed"] += 1
+                    batch["failed"] += 1
                     batch["current"] = None
                     await self._edit_batch_status(batch)
-                log.info("Queue job %s completed: %s", job.id, video.url)
-                self._active_job_id = None
-            except asyncio.CancelledError:
-                if self._cancel_current_job:
-                    await asyncio.to_thread(
-                        self.job_store.set_status,
-                        job.id,
-                        "cancelled",
-                        error="Cancelled by /cancel",
+        finally:
+            download_ready.set()
+
+    async def _process_queue(self) -> None:
+        current_task = None
+        self._prefetch_job_task = None
+        try:
+            while True:
+                if current_task is None:
+                    async with self._queue_claim_lock:
+                        job = await asyncio.to_thread(self.job_store.claim_next)
+                    if job is None:
+                        self._queue_wakeup.clear()
+                        try:
+                            await asyncio.wait_for(self._queue_wakeup.wait(), timeout=3.0)
+                        except TimeoutError:
+                            pass
+                        continue
+                    gate = asyncio.Event()
+                    gate.set()
+                    ready = asyncio.Event()
+                    self._active_job_id = job.id
+                    current_task = asyncio.create_task(
+                        self._run_queue_job(job, upload_gate=gate, download_ready=ready),
+                        name=f"missav-job-{job.id}",
                     )
-                    self._active_job_id = None
-                    self._cancel_current_job = False
-                    log.info("Queue job %s cancelled by global command", job.id)
+                    await ready.wait()
+                    if current_task.done():
+                        await current_task
+                        current_task = None
+                        self._active_job_id = None
+                        continue
+
+                # Keep exactly one next video downloading/prepared while the
+                # current video uploads. Its upload gate stays closed until
+                # every destination for the current video has finished.
+                async with self._queue_claim_lock:
+                    next_job = await asyncio.to_thread(self.job_store.claim_next)
+                if next_job is None:
+                    if current_task.done():
+                        await current_task
+                        current_task = None
+                        self._active_job_id = None
+                        continue
+                    self._queue_wakeup.clear()
+                    try:
+                        await asyncio.wait_for(self._queue_wakeup.wait(), timeout=1.0)
+                    except TimeoutError:
+                        pass
                     continue
 
-                if self._queue_worker_shutdown:
-                    await asyncio.to_thread(
-                        self.job_store.set_status,
-                        job.id,
-                        "queued",
-                        error="Worker stopped; job will resume after restart",
-                    )
+                next_gate = asyncio.Event()
+                next_ready = asyncio.Event()
+                self._active_job_id = next_job.id
+                next_task = asyncio.create_task(
+                    self._run_queue_job(
+                        next_job, upload_gate=next_gate, download_ready=next_ready
+                    ),
+                    name=f"missav-prefetch-{next_job.id}",
+                )
+                self._prefetch_job_task = next_task
+                await next_ready.wait()
+                await current_task
+                current_task = next_task
+                self._prefetch_job_task = None
+                next_gate.set()
+                self._active_job_id = next_job.id
+                if current_task.done():
+                    await current_task
+                    current_task = None
                     self._active_job_id = None
-                    raise
-
-                # A transfer/library may cancel its own operation for one item.
-                # Do not let that cancellation terminate the persistent queue worker.
-                error = "Transfer operation was cancelled unexpectedly"
-                if job.attempts < job.max_attempts:
-                    await asyncio.to_thread(
-                        self.job_store.set_status,
-                        job.id,
-                        "queued",
-                        error=error,
-                    )
-                    log.warning(
-                        "Queue job %s was cancelled by its transfer; retrying (%s/%s)",
-                        job.id, job.attempts, job.max_attempts,
-                    )
-                else:
-                    await asyncio.to_thread(
-                        self.job_store.set_status,
-                        job.id,
-                        "failed",
-                        error=error,
-                    )
-                    log.error(
-                        "Queue job %s exhausted retries after transfer cancellation",
-                        job.id,
-                    )
-                self._active_job_id = None
+        except asyncio.CancelledError:
+            children = [
+                task for task in (current_task, self._prefetch_job_task)
+                if task is not None
+            ]
+            self._prefetch_job_task = None
+            for task in children:
+                if not task.done():
+                    task.cancel()
+            if children:
+                await asyncio.gather(*children, return_exceptions=True)
+            self._active_job_id = None
+            if self._cancel_current_job:
+                self._cancel_current_job = False
                 self._queue_wakeup.set()
-                continue
-            except Exception as exc:
-                log.exception("Queue job %s failed", job.id)
-                if job.attempts < job.max_attempts:
-                    await asyncio.to_thread(
-                        self.job_store.set_status,
-                        job.id,
-                        "queued",
-                        error=f"{type(exc).__name__}: {str(exc)[:400]}",
-                    )
-                    delay = min(30, 2 ** job.attempts)
-                    log.warning("Retrying queue job %s in %ss", job.id, delay)
-                    await asyncio.sleep(delay)
-                else:
-                    await asyncio.to_thread(
-                        self.job_store.set_status,
-                        job.id,
-                        "failed",
-                        error=f"{type(exc).__name__}: {str(exc)[:400]}",
-                    )
-                    batch_id = job.payload.get("batch_id")
-                    batch = self._batch_runs.get(batch_id) if batch_id else None
-                    if batch:
-                        batch["failed"] += 1
-                        batch["current"] = None
-                        await self._edit_batch_status(batch)
-                self._active_job_id = None
-
+                return
+            raise
     async def _edit_batch_status(self, batch: dict, *, active: bool = False) -> None:
         total = batch["total"]
         completed = batch["completed"]
@@ -1669,6 +1709,8 @@ class MediaBot:
     async def _download_and_upload(
         self, message, video: Video, quality, *,
         reply: bool = True, batch_info: dict | None = None,
+        upload_gate: asyncio.Event | None = None,
+        download_ready: asyncio.Event | None = None,
     ) -> None:
         destination = self.upload_destination
         if not self._has_delivery_destination():
@@ -1895,6 +1937,11 @@ class MediaBot:
             thumb_arg = str(thumbnail_path) if thumbnail_path.exists() else None
             filenext_thumb_arg = str(filenext_thumbnail_path) if filenext_thumbnail_path.exists() else None
 
+            if download_ready is not None:
+                download_ready.set()
+            if upload_gate is not None:
+                await upload_gate.wait()
+
             outcomes: list[str] = []
             failures: list[str] = []
 
@@ -2011,6 +2058,8 @@ class MediaBot:
                     force=True,
                 )
         except asyncio.CancelledError:
+            if download_ready is not None:
+                download_ready.set()
             log.info("Download/upload cancelled: %s", video.url)
             try:
                 await asyncio.wait_for(
@@ -2026,6 +2075,8 @@ class MediaBot:
                 log.debug("Could not update cancelled transfer status: %s", exc)
             raise
         except Exception as exc:
+            if download_ready is not None:
+                download_ready.set()
             log.exception("Download/upload failed")
             await edit_status(
                 f"❌ TRANSFER FAILED\n"
@@ -2036,6 +2087,8 @@ class MediaBot:
             )
             raise
         finally:
+            if download_ready is not None:
+                download_ready.set()
             target.unlink(missing_ok=True)
             thumbnail_path.unlink(missing_ok=True)
             filenext_thumbnail_path.unlink(missing_ok=True)
