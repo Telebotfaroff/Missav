@@ -1167,8 +1167,8 @@ class MediaBot:
             return
 
         status = await message.reply_text(
-            f"📦 **BULK QUEUE**\n━━━━━━━━━━━━━━━━━━\n"
-            f"Resolving the first video links…"
+            "📦 **BULK QUEUE**\n━━━━━━━━━━━━━━━━━━\n"
+            "Resolving the first video links…"
         )
         batch_id = uuid.uuid4().hex
         batch = {
@@ -2168,11 +2168,18 @@ class MediaBot:
                         max(1, min(12, int(os.getenv("METADATA_RESOLVER_WORKERS", "4"))))
                     )
 
-                    async def resolve_model_card(card) -> None:
+                    async def resolve_model_card(
+                        card,
+                        *,
+                        _semaphore=semaphore,
+                        _job_ids=model_job_ids,
+                        _site=site,
+                        _chat_id=message.chat.id,
+                    ) -> None:
                         nonlocal model_errors
                         try:
-                            async with semaphore:
-                                detail = await self.registry.get(site).get_video(card.url)
+                            async with _semaphore:
+                                detail = await self.registry.get(_site).get_video(card.url)
                             if not detail.qualities:
                                 model_errors += 1
                                 return
@@ -2180,9 +2187,9 @@ class MediaBot:
                             job, _created = await self._enqueue_job(
                                 detail,
                                 quality,
-                                chat_id=message.chat.id,
+                                chat_id=_chat_id,
                             )
-                            model_job_ids.add(job.id)
+                            _job_ids.add(job.id)
                         except Exception:
                             model_errors += 1
                             log.exception("Random model run could not queue %s", card.url)
