@@ -55,7 +55,7 @@ def test_video_upload_does_not_create_new_authorization_when_disconnected(tmp_pa
     client.is_connected = False
     bot.app = client
 
-    with pytest.raises(RuntimeError, match="already-authorized bot client"):
+    with pytest.raises(RuntimeError, match="not connected; refusing to create a new authorization"):
         asyncio.run(bot._send_video_with_bot_client(video="/tmp/video.mp4"))
     assert client.calls == []
 
