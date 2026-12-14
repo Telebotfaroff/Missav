@@ -17,6 +17,7 @@ from bs4 import BeautifulSoup, Tag
 from wzgram import Client, filters
 from wzgram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
 
+from missav.dashboard import DashboardHost
 from missav.core.dedupe import media_identity_key
 from missav.core.filenext import FileNextUploader
 from missav.core.http import HttpClient
@@ -115,9 +116,53 @@ class MediaBot:
             workers=16,
         )
         self._install_telegram_notification_guard()
+        self._dashboard_activity = "Waiting for the first queue job."
+        self._dashboard_url_announced = False
+        self.dashboard_host = DashboardHost(
+            port=max(1024, int(os.getenv("DASHBOARD_PORT", "8765"))),
+            status_provider=self._dashboard_status_snapshot,
+            on_public_url=self._announce_dashboard_url,
+        )
         if self.backup_manager is not None:
             self.backup_manager.app = self.app
         self._register_handlers()
+
+    def _dashboard_status_snapshot(self) -> dict:
+        counts = self.job_store.counts()
+        jobs = self.job_store.list_jobs(limit=50)
+        return {
+            "counts": {
+                "Queued": counts.get("queued", 0),
+                "Running": counts.get("running", 0),
+                "Completed": counts.get("completed", 0),
+                "Failed": counts.get("failed", 0),
+                "Cancelled": counts.get("cancelled", 0),
+            },
+            "activity": self._dashboard_activity,
+            "jobs": [
+                {"id": job.id, "status": job.status, "source": job.source[:180], "updated_at": job.updated_at}
+                for job in jobs
+            ],
+        }
+
+    async def _announce_dashboard_url(self, url: str) -> None:
+        if self._dashboard_url_announced:
+            return
+        chat_value = os.getenv("DASHBOARD_ANNOUNCE_CHAT_ID", "").strip()
+        chat_id = int(chat_value) if chat_value.lstrip("-").isdigit() else next(iter(self.owner_ids), None)
+        if chat_id is None:
+            log.warning("Dashboard URL ready, but no owner chat is configured for its one-time link")
+            return
+        try:
+            await self.app.send_message(
+                chat_id=chat_id,
+                text=f"🌐 **MISSAV DASHBOARD READY**\\n\\n{url}\\n\\nKeep this private link secure.",
+                disable_web_page_preview=True,
+            )
+            self._dashboard_url_announced = True
+            log.info("Cloudflare dashboard URL announced once to owner chat %s", chat_id)
+        except Exception:
+            log.exception("Could not send the one-time dashboard URL to owner chat %s", chat_id)
 
     def _install_telegram_notification_guard(self) -> None:
         """Serialize all bot-generated text sends/edits and enforce a global cooldown."""
@@ -199,42 +244,8 @@ class MediaBot:
         ]])
 
     async def _ensure_queue_dashboard(self, chat_id: int | str):
-        key = str(chat_id)
-        state = self._queue_dashboards.setdefault(key, {
-            "chat_id": chat_id,
-            "message": None,
-            "last_edit": 0.0,
-            "last_text": "",
-            "completed": 0,
-            "failed": 0,
-            "download": "Waiting",
-            "upload": "Waiting",
-            "lock": asyncio.Lock(),
-        })
-        async with state["lock"]:
-            if state["message"] is not None:
-                return state["message"]
-            if time.monotonic() < self._telegram_notification_blocked_until:
-                return None
-            try:
-                counts = await asyncio.to_thread(self.job_store.counts)
-                initial_text = self._render_queue_dashboard(state, counts)
-                message = await self.app.send_message(
-                    chat_id=chat_id,
-                    text=initial_text,
-                    reply_markup=self._queue_dashboard_markup(),
-                )
-                state["message"] = message
-                state["last_text"] = initial_text
-                state["last_edit"] = time.monotonic()
-                self._telegram_notification_last = state["last_edit"]
-                return message
-            except Exception as exc:  # noqa: BLE001
-                if type(exc).__name__ == "FloodWait":
-                    self._record_telegram_flood_wait(exc, action="queue dashboard send")
-                else:
-                    log.warning("Queue dashboard could not be created (%s): %s", type(exc).__name__, exc)
-                return None
+        # Queue status is now exposed through the web dashboard.
+        return None
 
     def _render_queue_dashboard(self, state: dict, counts: dict | None = None) -> str:
         counts = counts or {}
@@ -258,56 +269,15 @@ class MediaBot:
         self, chat_id: int | str, *, download: str | None = None,
         upload: str | None = None, force: bool = False,
     ) -> None:
-        state = self._queue_dashboards.setdefault(str(chat_id), {
-            "chat_id": chat_id, "message": None, "last_edit": 0.0,
-            "last_text": "", "completed": 0, "failed": 0,
-            "download": "Waiting", "upload": "Waiting", "lock": asyncio.Lock(),
-        })
-        if download is not None:
-            state["download"] = download
-        if upload is not None:
-            state["upload"] = upload
-        message = await self._ensure_queue_dashboard(chat_id)
-        if message is None:
-            return
-        async with state["lock"]:
-            now = time.monotonic()
-            interval = max(30.0, float(os.getenv("QUEUE_NOTIFICATION_INTERVAL", "30")))
-            if not force and now - state["last_edit"] < interval:
-                return
-            if time.monotonic() < self._telegram_notification_blocked_until:
-                return
-            counts = await asyncio.to_thread(self.job_store.counts)
-            text = self._render_queue_dashboard(state, counts)
-            if text == state["last_text"]:
-                state["last_edit"] = now
-                return
-            try:
-                await message.edit_text(
-                    text, reply_markup=self._queue_dashboard_markup(),
-                    disable_web_page_preview=True,
-                )
-                state["last_text"] = text
-                state["last_edit"] = time.monotonic()
-                self._telegram_notification_last = state["last_edit"]
-            except Exception as exc:  # noqa: BLE001
-                if type(exc).__name__ == "MessageNotModified":
-                    state["last_text"] = text
-                    state["last_edit"] = now
-                elif type(exc).__name__ == "FloodWait":
-                    self._record_telegram_flood_wait(exc, action="queue dashboard edit")
-                else:
-                    log.debug("Queue dashboard edit skipped: %s", exc)
+        # Compatibility hook: no automatic Telegram queue notifications.
+        return
 
     async def _queue_dashboard_loop(self) -> None:
-        while True:
-            await asyncio.sleep(30)
-            for state in tuple(self._queue_dashboards.values()):
-                await self._update_queue_dashboard(state["chat_id"])
+        return
 
     async def _send_telegram_status_message(self, *, chat_id: int | str, text: str):
-        """Send an optional status message through the shared Telegram guard."""
-        return await self.app.send_message(chat_id=chat_id, text=text)
+        """Automatic scanner notices are available on the web dashboard instead."""
+        return None
 
     async def _edit_telegram_status(self, message, text: str, **kwargs):
         """Edit a status message through the shared Telegram guard."""
@@ -1931,6 +1901,7 @@ class MediaBot:
         async def edit_status(text, *, force: bool = False) -> None:
             nonlocal last_edit
             rendered = text() if callable(text) else text
+            self._dashboard_activity = rendered[:4000]
             if dashboard_chat_id is not None:
                 if (
                     "UPLOAD CENTER" in rendered or "TELEGRAM" in rendered
@@ -1945,8 +1916,7 @@ class MediaBot:
                         dashboard_chat_id, download=rendered, force=False
                     )
                 return
-            if not self.progress_notifications and not force:
-                return
+            return  # Routine transfer progress is web-dashboard-only.
             elapsed = time.monotonic() - last_edit
             if elapsed < 30.0 and not force:
                 return
@@ -2221,6 +2191,8 @@ class MediaBot:
                 download_ready.set()
             log.info("Download/upload cancelled: %s", video.url)
             try:
+                if status is None:
+                    raise RuntimeError("No Telegram status message is used in dashboard mode")
                 await asyncio.wait_for(
                     status.edit_text(
                         f"🛑 DOWNLOAD / UPLOAD CANCELLED\n"
@@ -2341,10 +2313,7 @@ class MediaBot:
         status = None
         total_models = total_videos = total_failed = 0
         try:
-            status = await message.reply_text(f"🔎 Discovering {site.upper()} model profiles…")
-            if status is None:
-                log.info("Random-model run for %s paused because Telegram notifications are cooling down", site)
-                return
+            status = None
             if not self._has_delivery_destination():
                 return await self._edit_model_status(status, "⚙️ Configure the selected upload destination in /upload first.")
             models = await self._discover_model_profiles(site)
@@ -2593,6 +2562,7 @@ class MediaBot:
         try:
             await self.app.start()
             started = True
+            await self.dashboard_host.start()
             try:
                 await self.app.set_bot_commands([
                     BotCommand("start", "Open the main menu"),
@@ -2601,7 +2571,6 @@ class MediaBot:
                     BotCommand("sites", "List available websites"),
                     BotCommand("site", "Set your default search site"),
                     BotCommand("upload", "Configure Telegram/FileNext/Both delivery"),
-                    BotCommand("notifications", "Turn progress notifications on/off"),
                     BotCommand("queue", "View download queue"),
                     BotCommand("watch", "Save a page: /watch URL"),
                     BotCommand("watches", "List saved pages"),
@@ -2631,10 +2600,6 @@ class MediaBot:
             self._queue_worker_task = asyncio.create_task(
                 self._process_queue(),
                 name="missav-download-queue",
-            )
-            self._queue_dashboard_task = asyncio.create_task(
-                self._queue_dashboard_loop(),
-                name="missav-queue-dashboard",
             )
             self._scanner_task = asyncio.create_task(
                 self._auto_scanner_loop(),
@@ -2683,6 +2648,7 @@ class MediaBot:
                     pass
             if started and self.backup_manager is not None:
                 await self.backup_manager.backup_now()
+            await self.dashboard_host.stop()
             if started:
                 await self.app.stop()
             await self.http.aclose()
