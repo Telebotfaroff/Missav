@@ -2484,7 +2484,7 @@ class MediaBot:
                                     ),
                                 )
                             elif added or errors:
-                                await self.app.send_message(
+                                await self._send_telegram_status_message(
                                     chat_id=watch.owner_id,
                                     text=(
                                         f"🤖 **AUTO SCAN · PAGE #{watch.id}**\n"
