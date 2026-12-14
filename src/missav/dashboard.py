@@ -9,7 +9,6 @@ import logging
 import os
 import re
 import secrets
-import shutil
 from urllib.parse import parse_qs, urlsplit
 
 log = logging.getLogger(__name__)
