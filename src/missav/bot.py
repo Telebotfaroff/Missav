@@ -262,7 +262,7 @@ class MediaBot:
         while True:
             await asyncio.sleep(30)
             for state in tuple(self._queue_dashboards.values()):
-                await self._update_queue_dashboard(state["chat_id"], force=True)
+                await self._update_queue_dashboard(state["chat_id"])
 
     async def _send_telegram_status_message(self, *, chat_id: int | str, text: str):
         """Send an optional queue status message without making delivery depend on Telegram notifications."""
