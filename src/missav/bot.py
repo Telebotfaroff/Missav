@@ -114,9 +114,39 @@ class MediaBot:
             bot_token=bot_token,
             workers=16,
         )
+        self._install_telegram_notification_guard()
         if self.backup_manager is not None:
             self.backup_manager.app = self.app
         self._register_handlers()
+
+    def _install_telegram_notification_guard(self) -> None:
+        """Serialize all bot-generated text sends/edits and enforce a global cooldown."""
+        for method_name in ("send_message", "edit_message_text", "edit_message_caption"):
+            original = getattr(self.app, method_name)
+
+            async def guarded(*args, _original=original, _name=method_name, **kwargs):
+                async with self._telegram_notification_lock:
+                    now = time.monotonic()
+                    if now < self._telegram_notification_blocked_until:
+                        log.debug("Skipping Telegram %s during global notification cooldown", _name)
+                        return None
+                    delay = max(4.0, float(os.getenv("TELEGRAM_NOTIFICATION_DELAY", "4")))
+                    elapsed = now - self._telegram_notification_last
+                    if elapsed < delay:
+                        await asyncio.sleep(delay - elapsed)
+                    if time.monotonic() < self._telegram_notification_blocked_until:
+                        return None
+                    try:
+                        result = await _original(*args, **kwargs)
+                    except Exception as exc:  # noqa: BLE001
+                        if type(exc).__name__ == "FloodWait":
+                            self._record_telegram_flood_wait(exc, action=_name)
+                            return None
+                        raise
+                    self._telegram_notification_last = time.monotonic()
+                    return result
+
+            setattr(self.app, method_name, guarded)
 
     async def _send_video_with_bot_client(self, **kwargs):
         """Upload through the already-authorized bot client.
@@ -265,59 +295,14 @@ class MediaBot:
                 await self._update_queue_dashboard(state["chat_id"])
 
     async def _send_telegram_status_message(self, *, chat_id: int | str, text: str):
-        """Send an optional queue status message without making delivery depend on Telegram notifications."""
-        if time.monotonic() < self._telegram_notification_blocked_until:
-            log.info("Skipping queue status message during Telegram notification cooldown")
-            return None
-        try:
-            async with self._telegram_notification_lock:
-                now = time.monotonic()
-                if now < self._telegram_notification_blocked_until:
-                    return None
-                delay = max(4.0, float(os.getenv("TELEGRAM_NOTIFICATION_DELAY", "4")))
-                elapsed = now - self._telegram_notification_last
-                if elapsed < delay:
-                    await asyncio.sleep(delay - elapsed)
-                result = await self.app.send_message(chat_id=chat_id, text=text)
-                self._telegram_notification_last = time.monotonic()
-                return result
-        except Exception as exc:  # noqa: BLE001
-            if type(exc).__name__ == "FloodWait":
-                self._record_telegram_flood_wait(exc, action="status send")
-            else:
-                log.warning("Queue status message skipped (%s): %s", type(exc).__name__, exc)
-            return None
+        """Send an optional status message through the shared Telegram guard."""
+        return await self.app.send_message(chat_id=chat_id, text=text)
 
     async def _edit_telegram_status(self, message, text: str, **kwargs):
-        """Serialize status edits and leave a small gap between Telegram notifications."""
-        async with self._telegram_notification_lock:
-            elapsed = time.monotonic() - self._telegram_notification_last
-            now = time.monotonic()
-            if now < self._telegram_notification_blocked_until:
-                return None
-            delay = max(4.0, float(os.getenv("TELEGRAM_NOTIFICATION_DELAY", "4")))
-            if elapsed < delay:
-                await asyncio.sleep(delay - elapsed)
-            try:
-                result = await message.edit_text(text, **kwargs)
-            except Exception as exc:
-                if type(exc).__name__ == "FloodWait":
-                    wait_seconds = (
-                        getattr(exc, "value", None)
-                        or getattr(exc, "x", None)
-                        or getattr(exc, "seconds", None)
-                    )
-                    if wait_seconds is not None:
-                        wait_seconds = max(1.0, float(wait_seconds))
-                        self._telegram_notification_blocked_until = time.monotonic() + wait_seconds
-                        log.warning(
-                            "Telegram notification cooldown activated for %.1fs; transfers continue",
-                            wait_seconds,
-                        )
-                        return None
-                raise
-            self._telegram_notification_last = time.monotonic()
-            return result
+        """Edit a status message through the shared Telegram guard."""
+        if message is None:
+            return None
+        return await message.edit_text(text, **kwargs)
 
     def _load_user_settings(self) -> dict[str, dict[str, str]]:
         try:
@@ -2341,9 +2326,13 @@ class MediaBot:
         return completed, failed
 
     async def _run_random_models(self, message, site: str) -> None:
-        status = await message.reply_text(f"🔎 Discovering {site.upper()} model profiles…")
+        status = None
         total_models = total_videos = total_failed = 0
         try:
+            status = await message.reply_text(f"🔎 Discovering {site.upper()} model profiles…")
+            if status is None:
+                log.info("Random-model run for %s paused because Telegram notifications are cooling down", site)
+                return
             if not self._has_delivery_destination():
                 return await self._edit_model_status(status, "⚙️ Configure the selected upload destination in /upload first.")
             models = await self._discover_model_profiles(site)
@@ -2446,7 +2435,8 @@ class MediaBot:
             raise
         except Exception as exc:
             log.exception("Random model run failed for %s", site)
-            await self._edit_model_status(status, f"❌ Random-model run failed: {type(exc).__name__}: {str(exc)[:350]}")
+            if status is not None:
+                await self._edit_model_status(status, f"❌ Random-model run failed: {type(exc).__name__}: {str(exc)[:350]}")
         finally:
             self._model_run_stop.clear()
 
@@ -2473,7 +2463,7 @@ class MediaBot:
                                 await asyncio.to_thread(
                                     self.job_store.complete_watch_baseline, watch.id
                                 )
-                                await self.app.send_message(
+                                await self._send_telegram_status_message(
                                     chat_id=watch.owner_id,
                                     text=(
                                         f"✅ **WATCH BASELINE READY · PAGE #{watch.id}**\n"
