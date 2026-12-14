@@ -168,7 +168,7 @@ class MediaBot:
                 try:
                     await self.app.send_message(
                         chat_id=chat_id,
-                        text=f"🌐 **MISSAV DASHBOARD READY**\\n\\n{url}\\n\\nKeep this private link secure.",
+                        text=f"🌐 **MISSAV DASHBOARD READY**\n\n{url}\n\nKeep this private link secure.",
                         disable_web_page_preview=True,
                     )
                     self._dashboard_url_announced = True
