@@ -150,22 +150,36 @@ class MediaBot:
         if self._dashboard_url_announced:
             return
         chat_value = os.getenv("DASHBOARD_ANNOUNCE_CHAT_ID", "").strip()
-        chat_id = int(chat_value) if chat_value.lstrip("-").isdigit() else (
-            self._owner_ids_ordered[0] if self._owner_ids_ordered else None
-        )
-        if chat_id is None:
-            log.warning("Dashboard URL ready, but no owner chat is configured for its one-time link")
-            return
-        try:
-            await self.app.send_message(
-                chat_id=chat_id,
-                text=f"🌐 **MISSAV DASHBOARD READY**\n\n{url}\n\nKeep this private link secure.",
-                disable_web_page_preview=True,
+        preferred_chat = int(chat_value) if chat_value.lstrip("-").isdigit() else None
+        candidates = []
+        if preferred_chat is not None:
+            candidates.append(preferred_chat)
+        candidates.extend(self._owner_ids_ordered)
+        # Preserve order while avoiding duplicate attempts.
+        candidates = list(dict.fromkeys(candidates))
+        if not candidates:
+            raise RuntimeError(
+                "No dashboard recipient configured. Set DASHBOARD_ANNOUNCE_CHAT_ID "
+                "or add your Telegram user ID to OWNER_IDS."
             )
-            self._dashboard_url_announced = True
-            log.info("Cloudflare dashboard URL announced once to owner chat %s", chat_id)
-        except Exception:
-            log.exception("Could not send the one-time dashboard URL to owner chat %s", chat_id)
+        last_error = None
+        for chat_id in candidates:
+            try:
+                await self.app.send_message(
+                    chat_id=chat_id,
+                    text=f"🌐 **MISSAV DASHBOARD READY**\\n\\n{url}\\n\\nKeep this private link secure.",
+                    disable_web_page_preview=True,
+                )
+                self._dashboard_url_announced = True
+                log.info("Cloudflare dashboard URL announced to Telegram chat %s", chat_id)
+                return
+            except Exception as exc:
+                last_error = exc
+                log.exception("Could not send dashboard URL to chat %s; trying next configured owner", chat_id)
+        raise RuntimeError(
+            f"Cloudflare URL was generated, but Telegram delivery failed for {len(candidates)} configured recipient(s). "
+            "Make sure the recipient has opened the bot and pressed /start."
+        ) from last_error
 
     def _install_telegram_notification_guard(self) -> None:
         """Serialize all bot-generated text sends/edits and enforce a global cooldown."""
