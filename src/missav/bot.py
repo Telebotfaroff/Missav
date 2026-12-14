@@ -172,7 +172,7 @@ class MediaBot:
                         disable_web_page_preview=True,
                     )
                     self._dashboard_url_announced = True
-                    log.info("Cloudflare dashboard URL announced to Telegram chat %s", chat_id)
+                    log.info("Public dashboard URL announced to Telegram chat %s", chat_id)
                     return
                 except Exception as exc:
                     last_error = exc
@@ -183,7 +183,7 @@ class MediaBot:
                     if attempt < 3:
                         await asyncio.sleep(attempt * 2)
         raise RuntimeError(
-            f"Cloudflare URL was generated, but Telegram delivery failed for {len(candidates)} configured recipient(s). "
+            f"Public dashboard URL was generated, but Telegram delivery failed for {len(candidates)} configured recipient(s). "
             "Make sure the recipient has opened the bot and pressed /start."
         ) from last_error
 
