@@ -1681,9 +1681,7 @@ class MediaBot:
             dashboard_state = self._queue_dashboards.get(str(dashboard_chat_id))
             if dashboard_state is not None:
                 dashboard_state["completed"] += 1
-            await self._update_queue_dashboard(
-                dashboard_chat_id, upload=f"✅ Finished: {video.title[:180]}"
-            )
+            await self._update_queue_dashboard(dashboard_chat_id)
             if batch:
                 batch["completed"] += 1
                 batch["current"] = None
@@ -1896,7 +1894,10 @@ class MediaBot:
             await message.reply_text(f"⚙️ {error}")
             return
         telegram_chat_id = self.upload_chat_id
-        file_next_chat_id = self.filenext_chat_id or getattr(getattr(message, "chat", None), "id", None)
+        file_next_chat_id = (
+            self.filenext_chat_id or dashboard_chat_id
+            or getattr(getattr(message, "chat", None), "id", None)
+        )
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", video.title).strip("._")[:90] or "video"
         target = self.download_dir / f"{safe_name}_{uuid.uuid4().hex[:6]}.mp4"
         thumbnail_path = target.with_suffix(".thumb.jpg")
@@ -2211,7 +2212,7 @@ class MediaBot:
             delivery_text = "Delivered to " + " + ".join(outcomes)
             if failures:
                 delivery_text += "\nPartial failure: " + " | ".join(failures)
-            if not batch_info:
+            if not batch_info and dashboard_chat_id is None:
                 await edit_status(
                     f"✅ DELIVERY COMPLETE\n━━━━━━━━━━━━━━━━━━\n🎬 {video.title}\n"
                     f"📐 {resolution} · {duration_text}\n📦 {size_text}\n"
