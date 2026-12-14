@@ -71,6 +71,8 @@ class MediaBot:
         self._telegram_notification_lock = asyncio.Lock()
         self._telegram_notification_last = 0.0
         self._telegram_notification_blocked_until = 0.0
+        self._queue_dashboards: dict[str, dict] = {}
+        self._queue_dashboard_task: asyncio.Task | None = None
         self._queue_wakeup = asyncio.Event()
         self._queue_claim_lock = asyncio.Lock()
         self._batch_runs: dict[str, dict] = {}
@@ -149,6 +151,115 @@ class MediaBot:
             action,
             wait_seconds,
         )
+
+    def _queue_dashboard_markup(self):
+        return InlineKeyboardMarkup([[
+            InlineKeyboardButton("🔄 Refresh", callback_data="queue_dashboard_refresh")
+        ]])
+
+    async def _ensure_queue_dashboard(self, chat_id: int | str):
+        key = str(chat_id)
+        state = self._queue_dashboards.setdefault(key, {
+            "chat_id": chat_id,
+            "message": None,
+            "last_edit": 0.0,
+            "last_text": "",
+            "completed": 0,
+            "failed": 0,
+            "download": "Waiting",
+            "upload": "Waiting",
+            "lock": asyncio.Lock(),
+        })
+        if state["message"] is not None:
+            return state["message"]
+        if time.monotonic() < self._telegram_notification_blocked_until:
+            return None
+        try:
+            message = await self.app.send_message(
+                chat_id=chat_id,
+                text=self._render_queue_dashboard(state),
+                reply_markup=self._queue_dashboard_markup(),
+            )
+            state["message"] = message
+            state["last_text"] = self._render_queue_dashboard(state)
+            state["last_edit"] = time.monotonic()
+            self._telegram_notification_last = state["last_edit"]
+            return message
+        except Exception as exc:
+            if type(exc).__name__ == "FloodWait":
+                self._record_telegram_flood_wait(exc, action="queue dashboard send")
+            else:
+                log.warning("Queue dashboard could not be created (%s): %s", type(exc).__name__, exc)
+            return None
+
+    def _render_queue_dashboard(self, state: dict, counts: dict | None = None) -> str:
+        counts = counts or {}
+        queued = counts.get("queued", "—")
+        running = counts.get("running", "—")
+        return (
+            "📊 **MISSAV · QUEUE CENTER**\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"✅ Successful uploads: **{state['completed']}**\n"
+            f"❌ Failed jobs: **{state['failed']}**\n"
+            f"⏳ Waiting: **{queued}** · Active: **{running}**\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "📥 **DOWNLOADING**\n"
+            f"{state['download'][:900]}\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "📤 **UPLOADING**\n"
+            f"{state['upload'][:900]}"
+        )
+
+    async def _update_queue_dashboard(
+        self, chat_id: int | str, *, download: str | None = None,
+        upload: str | None = None, force: bool = False,
+    ) -> None:
+        state = self._queue_dashboards.setdefault(str(chat_id), {
+            "chat_id": chat_id, "message": None, "last_edit": 0.0,
+            "last_text": "", "completed": 0, "failed": 0,
+            "download": "Waiting", "upload": "Waiting", "lock": asyncio.Lock(),
+        })
+        if download is not None:
+            state["download"] = download
+        if upload is not None:
+            state["upload"] = upload
+        message = await self._ensure_queue_dashboard(chat_id)
+        if message is None:
+            return
+        async with state["lock"]:
+            now = time.monotonic()
+            interval = max(30.0, float(os.getenv("QUEUE_NOTIFICATION_INTERVAL", "30")))
+            if not force and now - state["last_edit"] < interval:
+                return
+            if time.monotonic() < self._telegram_notification_blocked_until:
+                return
+            counts = await asyncio.to_thread(self.job_store.counts)
+            text = self._render_queue_dashboard(state, counts)
+            if text == state["last_text"]:
+                state["last_edit"] = now
+                return
+            try:
+                await message.edit_text(
+                    text, reply_markup=self._queue_dashboard_markup(),
+                    disable_web_page_preview=True,
+                )
+                state["last_text"] = text
+                state["last_edit"] = time.monotonic()
+                self._telegram_notification_last = state["last_edit"]
+            except Exception as exc:
+                if type(exc).__name__ == "MessageNotModified":
+                    state["last_text"] = text
+                    state["last_edit"] = now
+                elif type(exc).__name__ == "FloodWait":
+                    self._record_telegram_flood_wait(exc, action="queue dashboard edit")
+                else:
+                    log.debug("Queue dashboard edit skipped: %s", exc)
+
+    async def _queue_dashboard_loop(self) -> None:
+        while True:
+            await asyncio.sleep(30)
+            for state in tuple(self._queue_dashboards.values()):
+                await self._update_queue_dashboard(state["chat_id"], force=True)
 
     async def _send_telegram_status_message(self, *, chat_id: int | str, text: str):
         """Send an optional queue status message without making delivery depend on Telegram notifications."""
@@ -625,6 +736,13 @@ class MediaBot:
                 lines.append(f"#{job.id} · {job.status.upper()} · {job.source[:65]}")
             lines.append("\nUse /queue to refresh this view.")
             await query.message.edit_text("\n".join(lines))
+
+        @self.app.on_callback_query(filters.regex(r"^queue_dashboard_refresh$"))
+        async def queue_dashboard_refresh_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            await query.answer("Queue refreshed.")
+            await self._update_queue_dashboard(query.message.chat.id, force=True)
 
         @self.app.on_message(filters.private & filters.command("watch"))
         async def watch_handler(_client, message):
@@ -1209,10 +1327,7 @@ class MediaBot:
             await message.reply_text("⚙️ Configure the selected upload destination in /upload before starting a batch.")
             return
 
-        status = await message.reply_text(
-            "📦 **BULK QUEUE**\n━━━━━━━━━━━━━━━━━━\n"
-            "Resolving the first video links…"
-        )
+        status = await self._ensure_queue_dashboard(message.chat.id)
         batch_id = uuid.uuid4().hex
         batch = {
             "status": status,
@@ -1265,11 +1380,9 @@ class MediaBot:
                     batch["queue_errors"] += 1
                 log.exception("Could not queue batch item: %s", video.url)
 
-        await self._edit_telegram_status(
-            status,
-            f"📦 **BULK QUEUE**\n━━━━━━━━━━━━━━━━━━\n"
-            f"Resolving {len(page.items)} videos with up to "
-            f"{semaphore._value} metadata workers. Downloads start as links become ready."
+        await self._update_queue_dashboard(
+            message.chat.id,
+            download=f"Resolving {len(page.items)} video links; downloads start as each link is ready."
         )
         await asyncio.gather(*(resolve_one(video) for video in page.items))
         batch["producer_done"] = True
@@ -1538,12 +1651,9 @@ class MediaBot:
             return await message.reply_text(
                 f"♻️ This video is already **{job.status}** in the queue. Job ID: #{job.id}"
             )
-        await message.reply_text(
-            f"📥 **Added to download queue**\n"
-            f"🎬 {video.title}\n"
-            f"🌐 {video.site.upper()} · {quality.label}\n"
-            f"🆔 Job: #{job.id}\n"
-            "Use /queue to monitor it."
+        await self._ensure_queue_dashboard(message.chat.id)
+        await self._update_queue_dashboard(
+            message.chat.id, download=f"Queued next: {video.title[:180]}"
         )
 
     async def _run_queue_job(
@@ -1557,19 +1667,20 @@ class MediaBot:
             if batch:
                 batch["current"] = video.title
                 await self._edit_batch_status(batch, active=True)
-            status = await self._send_telegram_status_message(
-                chat_id=job.payload["chat_id"],
-                text=(
-                    f"📥 **Processing job #{job.id}**\\n"
-                    f"🎬 {video.title}\\n"
-                    f"🌐 {video.site.upper()} · {quality.label}"
-                ),
-            )
+            dashboard_chat_id = job.payload["chat_id"]
+            status = await self._ensure_queue_dashboard(dashboard_chat_id)
             await self._download_and_upload(
                 status, video, quality, reply=False, batch_info=batch,
                 upload_gate=upload_gate, download_ready=download_ready,
+                dashboard_chat_id=dashboard_chat_id,
             )
             await asyncio.to_thread(self.job_store.set_status, job.id, "completed")
+            dashboard_state = self._queue_dashboards.get(str(dashboard_chat_id))
+            if dashboard_state is not None:
+                dashboard_state["completed"] += 1
+            await self._update_queue_dashboard(
+                dashboard_chat_id, upload=f"✅ Finished: {video.title[:180]}"
+            )
             if batch:
                 batch["completed"] += 1
                 batch["current"] = None
@@ -1612,6 +1723,12 @@ class MediaBot:
                 await asyncio.to_thread(
                     self.job_store.set_status, job.id, "failed",
                     error=f"{type(exc).__name__}: {str(exc)[:400]}",
+                )
+                dashboard_state = self._queue_dashboards.get(str(job.payload.get("chat_id")))
+                if dashboard_state is not None:
+                    dashboard_state["failed"] += 1
+                await self._update_queue_dashboard(
+                    job.payload["chat_id"], upload=f"❌ Failed: {type(exc).__name__}: {str(exc)[:140]}"
                 )
                 if batch:
                     batch["failed"] += 1
@@ -1706,6 +1823,8 @@ class MediaBot:
                 return
             raise
     async def _edit_batch_status(self, batch: dict, *, active: bool = False) -> None:
+        # Queue progress is consolidated into the single universal dashboard.
+        return
         total = batch["total"]
         completed = batch["completed"]
         failed = batch["failed"]
@@ -1752,6 +1871,7 @@ class MediaBot:
         reply: bool = True, batch_info: dict | None = None,
         upload_gate: asyncio.Event | None = None,
         download_ready: asyncio.Event | None = None,
+        dashboard_chat_id: int | str | None = None,
     ) -> None:
         destination = self.upload_destination
         if not self._has_delivery_destination():
@@ -1810,31 +1930,32 @@ class MediaBot:
 
         async def edit_status(text, *, force: bool = False) -> None:
             nonlocal last_edit
-            # Render callable status text inside the lock so stale concurrent
-            # callbacks cannot overwrite a newer combined upload state.
-            async with status_edit_lock:
-                if not self.progress_notifications and not force:
+            rendered = text() if callable(text) else text
+            if dashboard_chat_id is not None:
+                if "UPLOAD CENTER" in rendered or "TELEGRAM" in rendered or "FILENEXT" in rendered:
+                    await self._update_queue_dashboard(
+                        dashboard_chat_id, upload=rendered, force=False
+                    )
+                else:
+                    await self._update_queue_dashboard(
+                        dashboard_chat_id, download=rendered, force=False
+                    )
+                return
+            if not self.progress_notifications and not force:
+                return
+            elapsed = time.monotonic() - last_edit
+            if elapsed < 30.0 and not force:
+                return
+            if elapsed < 30.0 and force:
+                await asyncio.sleep(30.0 - elapsed)
+            try:
+                await self._edit_telegram_status(status, rendered, disable_web_page_preview=True)
+                last_edit = time.monotonic()
+            except Exception as exc:  # noqa: BLE001
+                if type(exc).__name__ == "FloodWait":
+                    self._record_telegram_flood_wait(exc, action="progress update")
                     return
-                elapsed = time.monotonic() - last_edit
-                if elapsed < 4.0:
-                    if not force:
-                        return
-                    await asyncio.sleep(4.0 - elapsed)
-                rendered = text() if callable(text) else text
-                try:
-                    await self._edit_telegram_status(status, rendered, disable_web_page_preview=True)
-                    last_edit = time.monotonic()
-                except Exception as exc:  # noqa: BLE001
-                    if type(exc).__name__ == "FloodWait":
-                        wait_seconds = (
-                            getattr(exc, "value", None)
-                            or getattr(exc, "x", None)
-                            or getattr(exc, "seconds", None)
-                        )
-                        if wait_seconds is not None:
-                            self._record_telegram_flood_wait(exc, action="progress update")
-                            return
-                    log.debug("Status edit skipped (rate limit or unchanged message): %s", exc)
+                log.debug("Status edit skipped (rate limit or unchanged message): %s", exc)
 
         upload_states = {
             "Telegram": "⏳ Waiting",
@@ -2502,6 +2623,10 @@ class MediaBot:
                 self._process_queue(),
                 name="missav-download-queue",
             )
+            self._queue_dashboard_task = asyncio.create_task(
+                self._queue_dashboard_loop(),
+                name="missav-queue-dashboard",
+            )
             self._scanner_task = asyncio.create_task(
                 self._auto_scanner_loop(),
                 name="missav-auto-scanner",
@@ -2526,6 +2651,12 @@ class MediaBot:
                 self._scanner_task.cancel()
                 try:
                     await self._scanner_task
+                except asyncio.CancelledError:
+                    pass
+            if self._queue_dashboard_task:
+                self._queue_dashboard_task.cancel()
+                try:
+                    await self._queue_dashboard_task
                 except asyncio.CancelledError:
                     pass
             if self._queue_worker_task:
