@@ -121,7 +121,7 @@ class MediaBot:
 
     def _install_telegram_notification_guard(self) -> None:
         """Serialize all bot-generated text sends/edits and enforce a global cooldown."""
-        for method_name in ("send_message", "edit_message_text", "edit_message_caption"):
+        for method_name in ("send_message", "send_photo", "edit_message_text", "edit_message_caption"):
             original = getattr(self.app, method_name)
 
             async def guarded(*args, _original=original, _name=method_name, **kwargs):
@@ -159,6 +159,17 @@ class MediaBot:
             if not self.app.is_connected:
                 raise RuntimeError("Telegram bot client is not connected; refusing to create a new authorization.")
             return await self.app.send_video(**kwargs)
+
+    def _consume_model_task_result(self, task: asyncio.Task) -> None:
+        """Retrieve background-task exceptions so they never become orphaned."""
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            log.error(
+                "Random-model background task ended unexpectedly",
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
 
     def _allowed(self, user_id: int) -> bool:
         return not self.owner_ids or user_id in self.owner_ids
@@ -499,6 +510,7 @@ class MediaBot:
                 self._run_random_models(message, site),
                 name=f"missav-random-models-{site}",
             )
+            self._model_run_task.add_done_callback(self._consume_model_task_result)
             await message.reply_text(
                 f"🎲 **{site.upper()} random-model run started**\n"
                 "I’ll randomize the discovered model list, queue every video from one model, "
