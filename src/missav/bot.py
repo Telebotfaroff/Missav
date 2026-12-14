@@ -164,18 +164,24 @@ class MediaBot:
             )
         last_error = None
         for chat_id in candidates:
-            try:
-                await self.app.send_message(
-                    chat_id=chat_id,
-                    text=f"🌐 **MISSAV DASHBOARD READY**\\n\\n{url}\\n\\nKeep this private link secure.",
-                    disable_web_page_preview=True,
-                )
-                self._dashboard_url_announced = True
-                log.info("Cloudflare dashboard URL announced to Telegram chat %s", chat_id)
-                return
-            except Exception as exc:
-                last_error = exc
-                log.exception("Could not send dashboard URL to chat %s; trying next configured owner", chat_id)
+            for attempt in range(1, 4):
+                try:
+                    await self.app.send_message(
+                        chat_id=chat_id,
+                        text=f"🌐 **MISSAV DASHBOARD READY**\\n\\n{url}\\n\\nKeep this private link secure.",
+                        disable_web_page_preview=True,
+                    )
+                    self._dashboard_url_announced = True
+                    log.info("Cloudflare dashboard URL announced to Telegram chat %s", chat_id)
+                    return
+                except Exception as exc:
+                    last_error = exc
+                    log.exception(
+                        "Dashboard URL delivery attempt %s/3 failed for chat %s",
+                        attempt, chat_id,
+                    )
+                    if attempt < 3:
+                        await asyncio.sleep(attempt * 2)
         raise RuntimeError(
             f"Cloudflare URL was generated, but Telegram delivery failed for {len(candidates)} configured recipient(s). "
             "Make sure the recipient has opened the bot and pressed /start."
