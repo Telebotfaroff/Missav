@@ -43,23 +43,18 @@ Python process as the Telegram bot. No separate frontend or backend deployment i
 required. It shows queue counts, recent jobs and the latest transfer activity, with
 automatic refresh every three seconds.
 
-When the `cloudflared` executable is available, startup creates a Cloudflare Quick
-Tunnel and sends its generated `trycloudflare.com` URL once to the first ID in
-`OWNER_IDS` (or to `DASHBOARD_ANNOUNCE_CHAT_ID` if configured). The URL contains
-a private dashboard token; keep it secret. The tunnel URL changes when a new Quick
-Tunnel is created, so a fresh runtime may send a fresh URL.
+When `CLOUDFLARE_TUNNEL_TOKEN` and `DASHBOARD_PUBLIC_URL` are configured, startup connects a Cloudflare Named Tunnel and announces the custom-domain URL after Cloudflare confirms a registered connection. This keeps the hostname stable across Colab restarts. Without a Named Tunnel token, the bot falls back to a temporary Quick Tunnel and announces its generated URL. Both URLs include a private dashboard access token; keep them secret.
 
 Dashboard environment variables:
 
 - `DASHBOARD_PORT` — local dashboard port (default: `8765`).
 - `DASHBOARD_TOKEN` — optional fixed access token; otherwise a random token is generated at startup.
 - `DASHBOARD_ANNOUNCE_CHAT_ID` — optional Telegram private chat ID to receive the one-time link; defaults to the first `OWNER_IDS` value.
+- `CLOUDFLARE_TUNNEL_TOKEN` — Cloudflare Named Tunnel token; recommended for a stable custom-domain URL.
+- `DASHBOARD_PUBLIC_URL` — public HTTPS hostname routed to `http://localhost:8765` in Cloudflare. Required when the Named Tunnel token is set.
 - `CLOUDFLARED_BIN` — optional path to the cloudflared executable; otherwise it is resolved from `PATH`.
 
-Install cloudflared on the runtime before starting the bot. If it is absent, the bot
-continues normally and the dashboard remains available only on the local runtime.
-Colab runtimes and Quick Tunnels are temporary; the URL stops working when that
-runtime or tunnel stops.
+Install cloudflared on the runtime before starting the bot. If it is absent, the bot continues normally and the dashboard remains local-only. The Named Tunnel hostname remains stable, but the dashboard is reachable only while the Colab runtime and bot process are running.
 
 Routine transfer progress, completion/failure notices and automatic scanner notices
 are not sent to Telegram in this branch. Telegram remains the control interface for
