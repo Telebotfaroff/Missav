@@ -54,6 +54,7 @@ class MediaBot:
         self._api_hash = api_hash
         self._telegram_upload_lock = asyncio.Lock()
         self.owner_ids = set(owner_ids)
+        self._owner_ids_ordered = tuple(owner_ids)
         self.upload_chat_id = upload_chat_id
         self.upload_destination = os.getenv("DEFAULT_UPLOAD_DESTINATION", "telegram").strip().lower()
         if self.upload_destination not in {"telegram", "filenext", "both"}:
@@ -149,7 +150,9 @@ class MediaBot:
         if self._dashboard_url_announced:
             return
         chat_value = os.getenv("DASHBOARD_ANNOUNCE_CHAT_ID", "").strip()
-        chat_id = int(chat_value) if chat_value.lstrip("-").isdigit() else next(iter(self.owner_ids), None)
+        chat_id = int(chat_value) if chat_value.lstrip("-").isdigit() else (
+            self._owner_ids_ordered[0] if self._owner_ids_ordered else None
+        )
         if chat_id is None:
             log.warning("Dashboard URL ready, but no owner chat is configured for its one-time link")
             return
