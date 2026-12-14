@@ -188,7 +188,7 @@ class MediaBot:
                 state["last_edit"] = time.monotonic()
                 self._telegram_notification_last = state["last_edit"]
                 return message
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 if type(exc).__name__ == "FloodWait":
                     self._record_telegram_flood_wait(exc, action="queue dashboard send")
                 else:
@@ -249,7 +249,7 @@ class MediaBot:
                 state["last_text"] = text
                 state["last_edit"] = time.monotonic()
                 self._telegram_notification_last = state["last_edit"]
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 if type(exc).__name__ == "MessageNotModified":
                     state["last_text"] = text
                     state["last_edit"] = now
@@ -281,7 +281,7 @@ class MediaBot:
                 result = await self.app.send_message(chat_id=chat_id, text=text)
                 self._telegram_notification_last = time.monotonic()
                 return result
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             if type(exc).__name__ == "FloodWait":
                 self._record_telegram_flood_wait(exc, action="status send")
             else:
@@ -1905,7 +1905,6 @@ class MediaBot:
             f"📥 DOWNLOAD QUEUED\n{video.title}\n🌐 {video.site.upper()} · {quality.label}"
         ) if reply else message
         last_edit = 0.0
-        status_edit_lock = asyncio.Lock()
 
         def progress_bar(percent: float, width: int = 12) -> str:
             filled = max(0, min(width, int(percent / 100 * width)))
