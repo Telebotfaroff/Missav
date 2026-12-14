@@ -71,7 +71,11 @@ class DashboardHost:
         self._url_reported = False
 
     async def start(self) -> None:
-        self.server = await asyncio.start_server(self._handle_client, "0.0.0.0", self.port)
+        try:
+            self.server = await asyncio.start_server(self._handle_client, "0.0.0.0", self.port)
+        except OSError:
+            log.exception("Could not bind dashboard server on port %s; bot will continue without dashboard", self.port)
+            return
         log.info("Dashboard server listening on 0.0.0.0:%s", self.port)
         binary = os.getenv("CLOUDFLARED_BIN", "").strip() or shutil.which("cloudflared")
         if not binary:
