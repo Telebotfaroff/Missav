@@ -156,7 +156,7 @@ class MediaBot:
         try:
             await self.app.send_message(
                 chat_id=chat_id,
-                text=f"🌐 **MISSAV DASHBOARD READY**\\n\\n{url}\\n\\nKeep this private link secure.",
+                text=f"🌐 **MISSAV DASHBOARD READY**\n\n{url}\n\nKeep this private link secure.",
                 disable_web_page_preview=True,
             )
             self._dashboard_url_announced = True
@@ -548,23 +548,6 @@ class MediaBot:
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
             await self._show_upload_settings(message)
-
-        @self.app.on_message(filters.private & filters.command("notifications"))
-        async def notifications_command(_client, message):
-            if not self._allowed(message.from_user.id):
-                return await message.reply_text("⛔ Access denied.")
-            await self._show_notification_settings(message)
-
-        @self.app.on_callback_query(filters.regex(r"^progress_notifications:(on|off)$"))
-        async def progress_notifications_callback(_client, query):
-            if not self._allowed(query.from_user.id):
-                return await query.answer("Access denied.", show_alert=True)
-            enabled = query.data.endswith(":on")
-            self._set_progress_notifications(enabled)
-            await query.answer(
-                "Progress notifications enabled." if enabled else "Progress notifications paused."
-            )
-            await self._show_notification_settings(query.message, edit=True)
 
         @self.app.on_callback_query(filters.regex(r"^upload_settings$"))
         async def upload_settings_callback(_client, query):
@@ -1356,6 +1339,12 @@ class MediaBot:
         )
         await asyncio.gather(*(resolve_one(video) for video in page.items))
         batch["producer_done"] = True
+        await message.reply_text(
+            "✅ Batch added to queue. Jobs: {} · Duplicates: {} · Skipped/errors: {}.\n"
+            "Monitor download and upload activity on the web dashboard.".format(
+                batch["total"], batch["duplicates"], batch["queue_errors"]
+            )
+        )
         await self._edit_batch_status(batch)
         self._queue_wakeup.set()
 
@@ -1424,25 +1413,6 @@ class MediaBot:
             content_identity=video.content_identity,
         )
         return video, quality
-
-    async def _show_notification_settings(self, message, *, edit: bool = False) -> None:
-        enabled = self.progress_notifications
-        body = (
-            "🔔 **NOTIFICATION SETTINGS**\\n\\n"
-            f"**Transfer progress notifications:** {'ON' if enabled else 'OFF'}\\n\\n"
-            "When OFF, routine download/upload progress updates are paused. "
-            "Transfers continue normally; final completion and failure messages remain enabled."
-        )
-        keyboard = InlineKeyboardMarkup([[
-            InlineKeyboardButton(
-                "🔕 Turn OFF" if enabled else "🔔 Turn ON",
-                callback_data="progress_notifications:off" if enabled else "progress_notifications:on",
-            )
-        ]])
-        if edit:
-            await message.edit_text(body, reply_markup=keyboard)
-        else:
-            await message.reply_text(body, reply_markup=keyboard)
 
     async def _show_upload_settings(self, message, *, edit: bool = False) -> None:
         telegram_channel = str(self.upload_chat_id) if self.upload_chat_id is not None else "Not configured"
@@ -1621,10 +1591,7 @@ class MediaBot:
             return await message.reply_text(
                 f"♻️ This video is already **{job.status}** in the queue. Job ID: #{job.id}"
             )
-        await self._ensure_queue_dashboard(message.chat.id)
-        await self._update_queue_dashboard(
-            message.chat.id, download=f"Queued next: {video.title[:180]}"
-        )
+        await message.reply_text(f"✅ Added to download queue as job #{job.id}. Monitor it on the web dashboard.")
 
     async def _run_queue_job(
         self, job: Job, *, upload_gate: asyncio.Event, download_ready: asyncio.Event
