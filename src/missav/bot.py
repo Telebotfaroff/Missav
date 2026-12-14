@@ -131,6 +131,49 @@ class MediaBot:
     def _allowed(self, user_id: int) -> bool:
         return not self.owner_ids or user_id in self.owner_ids
 
+    def _record_telegram_flood_wait(self, exc: Exception, *, action: str) -> None:
+        wait_seconds = (
+            getattr(exc, "value", None)
+            or getattr(exc, "x", None)
+            or getattr(exc, "seconds", None)
+        )
+        if wait_seconds is None:
+            return
+        wait_seconds = max(1.0, float(wait_seconds))
+        self._telegram_notification_blocked_until = max(
+            self._telegram_notification_blocked_until,
+            time.monotonic() + wait_seconds,
+        )
+        log.warning(
+            "Telegram %s suppressed; notification cooldown activated for %.1fs. Queue transfers continue.",
+            action,
+            wait_seconds,
+        )
+
+    async def _send_telegram_status_message(self, *, chat_id: int | str, text: str):
+        """Send an optional queue status message without making delivery depend on Telegram notifications."""
+        if time.monotonic() < self._telegram_notification_blocked_until:
+            log.info("Skipping queue status message during Telegram notification cooldown")
+            return None
+        try:
+            async with self._telegram_notification_lock:
+                now = time.monotonic()
+                if now < self._telegram_notification_blocked_until:
+                    return None
+                delay = max(4.0, float(os.getenv("TELEGRAM_NOTIFICATION_DELAY", "4")))
+                elapsed = now - self._telegram_notification_last
+                if elapsed < delay:
+                    await asyncio.sleep(delay - elapsed)
+                result = await self.app.send_message(chat_id=chat_id, text=text)
+                self._telegram_notification_last = time.monotonic()
+                return result
+        except Exception as exc:
+            if type(exc).__name__ == "FloodWait":
+                self._record_telegram_flood_wait(exc, action="status send")
+            else:
+                log.warning("Queue status message skipped (%s): %s", type(exc).__name__, exc)
+            return None
+
     async def _edit_telegram_status(self, message, text: str, **kwargs):
         """Serialize status edits and leave a small gap between Telegram notifications."""
         async with self._telegram_notification_lock:
@@ -1514,7 +1557,7 @@ class MediaBot:
             if batch:
                 batch["current"] = video.title
                 await self._edit_batch_status(batch, active=True)
-            status = await self.app.send_message(
+            status = await self._send_telegram_status_message(
                 chat_id=job.payload["chat_id"],
                 text=(
                     f"📥 **Processing job #{job.id}**\\n"
@@ -1789,14 +1832,7 @@ class MediaBot:
                             or getattr(exc, "seconds", None)
                         )
                         if wait_seconds is not None:
-                            wait_seconds = max(0.0, float(wait_seconds))
-                            log.warning(
-                                "Telegram progress update suppressed for %.1fs; transfer continues",
-                                wait_seconds,
-                            )
-                            self._telegram_notification_blocked_until = (
-                                time.monotonic() + wait_seconds
-                            )
+                            self._record_telegram_flood_wait(exc, action="progress update")
                             return
                     log.debug("Status edit skipped (rate limit or unchanged message): %s", exc)
 
