@@ -170,27 +170,30 @@ class MediaBot:
             "upload": "Waiting",
             "lock": asyncio.Lock(),
         })
-        if state["message"] is not None:
-            return state["message"]
-        if time.monotonic() < self._telegram_notification_blocked_until:
-            return None
-        try:
-            message = await self.app.send_message(
-                chat_id=chat_id,
-                text=self._render_queue_dashboard(state),
-                reply_markup=self._queue_dashboard_markup(),
-            )
-            state["message"] = message
-            state["last_text"] = self._render_queue_dashboard(state)
-            state["last_edit"] = time.monotonic()
-            self._telegram_notification_last = state["last_edit"]
-            return message
-        except Exception as exc:
-            if type(exc).__name__ == "FloodWait":
-                self._record_telegram_flood_wait(exc, action="queue dashboard send")
-            else:
-                log.warning("Queue dashboard could not be created (%s): %s", type(exc).__name__, exc)
-            return None
+        async with state["lock"]:
+            if state["message"] is not None:
+                return state["message"]
+            if time.monotonic() < self._telegram_notification_blocked_until:
+                return None
+            try:
+                counts = await asyncio.to_thread(self.job_store.counts)
+                initial_text = self._render_queue_dashboard(state, counts)
+                message = await self.app.send_message(
+                    chat_id=chat_id,
+                    text=initial_text,
+                    reply_markup=self._queue_dashboard_markup(),
+                )
+                state["message"] = message
+                state["last_text"] = initial_text
+                state["last_edit"] = time.monotonic()
+                self._telegram_notification_last = state["last_edit"]
+                return message
+            except Exception as exc:
+                if type(exc).__name__ == "FloodWait":
+                    self._record_telegram_flood_wait(exc, action="queue dashboard send")
+                else:
+                    log.warning("Queue dashboard could not be created (%s): %s", type(exc).__name__, exc)
+                return None
 
     def _render_queue_dashboard(self, state: dict, counts: dict | None = None) -> str:
         counts = counts or {}
@@ -1932,7 +1935,11 @@ class MediaBot:
             nonlocal last_edit
             rendered = text() if callable(text) else text
             if dashboard_chat_id is not None:
-                if "UPLOAD CENTER" in rendered or "TELEGRAM" in rendered or "FILENEXT" in rendered:
+                if (
+                    "UPLOAD CENTER" in rendered or "TELEGRAM" in rendered
+                    or "FILENEXT" in rendered or "DELIVERY COMPLETE" in rendered
+                    or "TRANSFER FAILED" in rendered
+                ):
                     await self._update_queue_dashboard(
                         dashboard_chat_id, upload=rendered, force=False
                     )
