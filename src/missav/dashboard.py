@@ -88,7 +88,7 @@ class DashboardHost:
                 stderr=asyncio.subprocess.STDOUT,
             )
             self._tunnel_task = asyncio.create_task(self._read_tunnel_output(), name="missav-cloudflare-tunnel")
-            log.info("Cloudflare Quick Tunnel process started")
+            log.info("Cloudflare Quick Tunnel process started; waiting for trycloudflare.com URL output")
         except Exception:
             log.exception("Could not start Cloudflare Quick Tunnel")
 
@@ -101,6 +101,8 @@ class DashboardHost:
             if not line:
                 break
             message = line.decode("utf-8", "replace").strip()
+            if message:
+                log.info("cloudflared: %s", message[:700])
             match = pattern.search(message)
             if match and not self._url_reported:
                 self._url_reported = True
@@ -110,8 +112,8 @@ class DashboardHost:
                     await self.on_public_url(public_url)
                 except Exception:
                     log.exception("Could not announce the Cloudflare dashboard URL")
-            elif message:
-                log.debug("cloudflared: %s", message[:500])
+            elif not message:
+                continue
         code = await self.tunnel.wait()
         if code:
             log.warning("Cloudflare Tunnel exited with code %s", code)
