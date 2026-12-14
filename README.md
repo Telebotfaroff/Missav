@@ -36,6 +36,36 @@ Each site has its own adapter. The bot does not register or query any other webs
 
 Page scanning automatically follows up to 10 consecutive listing pages, deduplicates video URLs, and then offers individual videos or a batch download. If more pages remain after the limit, the bot reports that the next page can be scanned separately.
 
+## Live web dashboard
+
+The `web-dashboard` branch serves a token-protected status dashboard from the same
+Python process as the Telegram bot. No separate frontend or backend deployment is
+required. It shows queue counts, recent jobs and the latest transfer activity, with
+automatic refresh every three seconds.
+
+When the `cloudflared` executable is available, startup creates a Cloudflare Quick
+Tunnel and sends its generated `trycloudflare.com` URL once to the first ID in
+`OWNER_IDS` (or to `DASHBOARD_ANNOUNCE_CHAT_ID` if configured). The URL contains
+a private dashboard token; keep it secret. The tunnel URL changes when a new Quick
+Tunnel is created, so a fresh runtime may send a fresh URL.
+
+Dashboard environment variables:
+
+- `DASHBOARD_PORT` — local dashboard port (default: `8765`).
+- `DASHBOARD_TOKEN` — optional fixed access token; otherwise a random token is generated at startup.
+- `DASHBOARD_ANNOUNCE_CHAT_ID` — optional Telegram private chat ID to receive the one-time link; defaults to the first `OWNER_IDS` value.
+- `CLOUDFLARED_BIN` — optional path to the cloudflared executable; otherwise it is resolved from `PATH`.
+
+Install cloudflared on the runtime before starting the bot. If it is absent, the bot
+continues normally and the dashboard remains available only on the local runtime.
+Colab runtimes and Quick Tunnels are temporary; the URL stops working when that
+runtime or tunnel stops.
+
+Routine transfer progress, completion/failure notices and automatic scanner notices
+are not sent to Telegram in this branch. Telegram remains the control interface for
+commands, link submissions, settings and one-time confirmations. FileNext share-link
+posts and configured Telegram video delivery are unchanged.
+
 ## Setup
 
 Python 3.11+ and FFmpeg/ffprobe (required for Telegram video metadata):
