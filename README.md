@@ -43,18 +43,16 @@ Python process as the Telegram bot. No separate frontend or backend deployment i
 required. It shows queue counts, recent jobs and the latest transfer activity, with
 automatic refresh every three seconds.
 
-When `CLOUDFLARE_TUNNEL_TOKEN` and `DASHBOARD_PUBLIC_URL` are configured, startup connects a Cloudflare Named Tunnel and announces the custom-domain URL after Cloudflare confirms a registered connection. This keeps the hostname stable across Colab restarts. Without a Named Tunnel token, the bot falls back to a temporary Quick Tunnel and announces its generated URL. Both URLs include a private dashboard access token; keep them secret.
+The bot opens a free reverse SSH tunnel through localhost.run and announces its generated HTTPS URL after the tunnel starts. No account or payment setup is required for the temporary free domain. Free domains can rotate periodically and share bandwidth. The URL includes a private dashboard access token; keep it secret.
 
 Dashboard environment variables:
 
 - `DASHBOARD_PORT` — local dashboard port (default: `8765`).
 - `DASHBOARD_TOKEN` — optional fixed access token; otherwise a random token is generated at startup.
 - `DASHBOARD_ANNOUNCE_CHAT_ID` — optional Telegram private chat ID to receive the one-time link; defaults to the first `OWNER_IDS` value.
-- `CLOUDFLARE_TUNNEL_TOKEN` — Cloudflare Named Tunnel token; recommended for a stable custom-domain URL.
-- `DASHBOARD_PUBLIC_URL` — public HTTPS hostname routed to `http://localhost:8765` in Cloudflare. Required when the Named Tunnel token is set.
-- `CLOUDFLARED_BIN` — optional path to the cloudflared executable; otherwise it is resolved from `PATH`.
+- `LOCALHOST_RUN_SSH_BIN` — optional path to the `ssh` executable; otherwise it is resolved from `PATH`.
 
-Install cloudflared on the runtime before starting the bot. If it is absent, the bot continues normally and the dashboard remains local-only. The Named Tunnel hostname remains stable, but the dashboard is reachable only while the Colab runtime and bot process are running.
+Install `openssh-client` on the runtime before starting the bot. If SSH is unavailable, the bot continues normally and the dashboard remains local-only. The public URL works only while the Colab runtime and SSH tunnel are running.
 
 Routine transfer progress, completion/failure notices and automatic scanner notices
 are not sent to Telegram in this branch. Telegram remains the control interface for
