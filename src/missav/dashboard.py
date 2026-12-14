@@ -1,4 +1,4 @@
-"""In-process status dashboard exposed through Cloudflare Named or Quick Tunnel."""
+"""In-process status dashboard exposed through a free localhost.run SSH tunnel."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ refresh();setInterval(refresh,3000);
 
 
 class DashboardHost:
-    """Serve a token-protected dashboard and optionally expose it via cloudflared."""
+    """Serve a token-protected dashboard and optionally expose it via localhost.run."""
 
     def __init__(self, *, port: int, status_provider, on_public_url) -> None:
         self.port = port
@@ -78,37 +78,34 @@ class DashboardHost:
             log.exception("Could not bind dashboard server on port %s; bot will continue without dashboard", self.port)
             return
         log.info("Dashboard server listening on 0.0.0.0:%s", self.port)
-        binary = os.getenv("CLOUDFLARED_BIN", "").strip() or shutil.which("cloudflared")
-        if not binary:
-            log.warning("cloudflared executable not found; dashboard is local-only")
+        ssh = os.getenv("LOCALHOST_RUN_SSH_BIN", "").strip() or shutil.which("ssh")
+        if not ssh:
+            log.warning("ssh executable not found; dashboard is local-only (install openssh-client)")
             return
-        tunnel_token = os.getenv("CLOUDFLARE_TUNNEL_TOKEN", "").strip()
-        public_url = os.getenv("DASHBOARD_PUBLIC_URL", "").strip().rstrip("/")
-        if tunnel_token:
-            if not public_url.startswith("https://"):
-                log.error("CLOUDFLARE_TUNNEL_TOKEN is set but DASHBOARD_PUBLIC_URL is missing or not HTTPS; named tunnel will not start")
-                return
-            command = [binary, "tunnel", "run", "--token", tunnel_token]
-            self._named_tunnel = True
-            mode = "Named"
-        else:
-            command = [binary, "tunnel", "--url", f"http://127.0.0.1:{self.port}", "--no-autoupdate"]
-            mode = "Quick"
+        command = [
+            ssh,
+            "-T",
+            "-o", "BatchMode=yes",
+            "-o", "ExitOnForwardFailure=yes",
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "ServerAliveInterval=60",
+            "-o", "ServerAliveCountMax=3",
+            "-R", f"80:127.0.0.1:{self.port}",
+            "nokey@localhost.run",
+        ]
         try:
             self.tunnel = await asyncio.create_subprocess_exec(
-                *command, stdout=asyncio.subprocess.PIPE,
+                *command,
+                stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
             )
             self._tunnel_task = asyncio.create_task(
-                self._read_tunnel_output(public_url),
-                name="missav-cloudflare-tunnel",
+                self._read_tunnel_output(),
+                name="missav-localhost-run-tunnel",
             )
-            if self._named_tunnel:
-                log.info("Cloudflare Named Tunnel process started; waiting for its connection")
-            else:
-                log.info("Cloudflare Quick Tunnel process started; waiting for trycloudflare.com URL output")
+            log.info("localhost.run SSH tunnel started; waiting for public HTTPS URL")
         except Exception:
-            log.exception("Could not start Cloudflare %s Tunnel", mode)
+            log.exception("Could not start localhost.run SSH tunnel")
 
     async def _announce_url(self, public_url: str) -> None:
         if self._url_reported:
@@ -116,34 +113,31 @@ class DashboardHost:
         self._url_reported = True
         separator = "&" if "?" in public_url else "?"
         protected_url = f"{public_url}{separator}token={self.token}"
-        log.info("Cloudflare dashboard URL is ready")
+        log.info("Public dashboard URL is ready")
         try:
             await self.on_public_url(protected_url)
         except Exception:
-            log.exception("Could not announce the Cloudflare dashboard URL")
+            log.exception("Could not announce the public dashboard URL")
 
-    async def _read_tunnel_output(self, named_public_url: str = "") -> None:
+    async def _read_tunnel_output(self) -> None:
         if self.tunnel is None or self.tunnel.stdout is None:
             return
-        pattern = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+        pattern = re.compile(r"https://[a-zA-Z0-9.-]+\.localhost\.run\b")
         while True:
             line = await self.tunnel.stdout.readline()
             if not line:
                 break
             message = line.decode("utf-8", "replace").strip()
             if message:
-                log.info("cloudflared: %s", message[:700])
-            if self._named_tunnel and named_public_url and "Registered tunnel connection" in message:
-                await self._announce_url(named_public_url)
-            elif not self._named_tunnel:
-                match = pattern.search(message)
-                if match:
-                    await self._announce_url(match.group(0))
+                log.info("localhost.run: %s", message[:700])
+            match = pattern.search(message)
+            if match:
+                await self._announce_url(match.group(0))
         code = await self.tunnel.wait()
         if code:
-            log.warning("Cloudflare Tunnel exited with code %s", code)
+            log.warning("localhost.run SSH tunnel exited with code %s", code)
         elif not self._url_reported:
-            log.warning("Cloudflare Tunnel stopped before a dashboard URL was announced")
+            log.warning("localhost.run SSH tunnel stopped before a public URL was announced")
 
     async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
