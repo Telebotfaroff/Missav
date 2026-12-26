@@ -276,3 +276,16 @@ def test_cancel_active_jobs_is_idempotent(tmp_path):
 
     assert store.cancel_active_jobs() == 1
     assert store.cancel_active_jobs() == 0
+
+
+def test_paused_running_job_returns_to_queue_without_consuming_attempt(tmp_path):
+    store = JobStore(tmp_path / "jobs.sqlite3")
+    job, _ = store.enqueue(kind="download", source="url", dedupe_key="paused:1")
+    claimed = store.claim_next()
+    assert claimed.attempts == 1
+
+    requeued = store.requeue_paused(job.id)
+
+    assert requeued.status == "queued"
+    assert requeued.attempts == 0
+    assert requeued.last_error == "Paused from dashboard"
