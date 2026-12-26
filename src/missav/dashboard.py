@@ -72,7 +72,13 @@ def _resolve_cloudflared() -> str | None:
     """Find cloudflared or download the official Linux binary into the temp cache."""
     configured = os.getenv("CLOUDFLARED_BIN", "").strip()
     if configured:
-        return configured
+        # A hosting panel may populate this with the bare command name even
+        # when the executable is not installed. Never pass an unresolved name
+        # straight to create_subprocess_exec.
+        configured_path = shutil.which(configured) if not os.path.isabs(configured) and os.sep not in configured else configured
+        if configured_path and os.path.isfile(configured_path) and os.access(configured_path, os.X_OK):
+            return configured_path
+        log.warning("CLOUDFLARED_BIN=%r is not an executable path; trying automatic installation", configured)
     found = shutil.which("cloudflared")
     if found:
         return found
