@@ -94,3 +94,22 @@ async def test_dashboard_post_action_requires_token_and_calls_provider(monkeypat
         assert calls == [("/api/control/pause", b"")]
     finally:
         await host.stop()
+
+
+def test_cloudflared_configured_bare_name_must_resolve(monkeypatch):
+    monkeypatch.setenv("CLOUDFLARED_BIN", "cloudflared")
+    monkeypatch.setattr("missav.dashboard.shutil.which", lambda _name: None)
+    monkeypatch.setattr("missav.dashboard.platform.system", lambda: "Darwin")
+    from missav.dashboard import _resolve_cloudflared
+
+    assert _resolve_cloudflared() is None
+
+
+def test_cloudflared_configured_bare_name_resolves_to_real_path(monkeypatch):
+    monkeypatch.setenv("CLOUDFLARED_BIN", "cloudflared")
+    monkeypatch.setattr("missav.dashboard.shutil.which", lambda _name: "/usr/bin/cloudflared")
+    monkeypatch.setattr("missav.dashboard.os.path.isfile", lambda _path: True)
+    monkeypatch.setattr("missav.dashboard.os.access", lambda _path, _mode: True)
+    from missav.dashboard import _resolve_cloudflared
+
+    assert _resolve_cloudflared() == "/usr/bin/cloudflared"
