@@ -35,10 +35,24 @@ _DASHBOARD_HTML = r"""<!doctype html>
 <div class="app">
 <aside class="sidebar">
  <div class="brand"><div class="brand-mark">M</div><div><strong>MISSAV</strong><small>OPS CONTROL</small></div></div>
- <div><d
-[... 26 bytes omitted ...]
-..]
-div class="panel-head"><div><h2>Queue controls</h2><div class="panel-desc">Manage the shared Telegram and dashboard queue.</div></div><span class="section-tag">LIVE CONTROL</span></div>
+ <div><div class="nav-label">WORKSPACE</div><nav class="nav"><a class="active" href="#overview"><span class="nav-icon">◈</span>Overview</a><a href="#submit"><span class="nav-icon">＋</span>New task</a><a href="#queue"><span class="nav-icon">▤</span>Queue manager</a><a href="#activity-panel"><span class="nav-icon">⌁</span>Live activity</a></nav></div>
+ <div class="side-foot"><div><span class="live-dot"></span><small>Dashboard service online</small></div><small id="side-updated">Waiting for status…</small></div>
+</aside>
+<main class="main" id="overview">
+ <header class="topbar"><div><div class="eyebrow">OPERATIONS / OVERVIEW</div><h1>Control center</h1><div class="sub" id="updated">Connecting to your bot…</div></div><div class="top-actions"><div class="pill"><span class="live-dot"></span><strong id="connection">CONNECTING</strong></div><button class="icon-btn" type="button" onclick="refresh()">↻ Refresh</button></div></header>
+ <section class="stats" id="counts">
+  <div class="stat queue"><div class="stat-top"><span>Queued</span><span>◷</span></div><div class="stat-num">—</div><div class="stat-foot">Waiting for worker</div></div>
+  <div class="stat running"><div class="stat-top"><span>Running</span><span>↗</span></div><div class="stat-num">—</div><div class="stat-foot">Active jobs</div></div>
+  <div class="stat done"><div class="stat-top"><span>Completed</span><span>✓</span></div><div class="stat-num">—</div><div class="stat-foot">Successful jobs</div></div>
+  <div class="stat failed"><div class="stat-top"><span>Failed</span><span>!</span></div><div class="stat-num">—</div><div class="stat-foot">Need attention</div></div>
+  <div class="stat"><div class="stat-top"><span>Cancelled</span><span>⊘</span></div><div class="stat-num">—</div><div class="stat-foot">Stopped jobs</div></div>
+ </section>
+ <div class="layout">
+  <section class="panel" id="submit"><div class="panel-head"><div><h2>New task</h2><div class="panel-desc">Search a title, paste a supported URL, or run a dashboard command.</div></div><span class="section-tag">INPUT CENTER</span></div>
+   <form id="submit-form"><div class="submit-box"><input id="submit-input" autocomplete="off" placeholder="Paste a video URL, listing URL, search phrase, or /command" maxlength="2000"><button class="btn primary" id="submit-button" type="submit">＋ Submit task</button></div></form>
+   <div class="submit-help"><span>Video URLs reveal available qualities before queueing.</span><span id="submit-hint">Ready</span></div><div class="result-area" id="submit-results"><div class="empty">Your search results and quality choices will appear here.</div></div>
+  </section>
+  <section class="panel" id="activity-panel"><div class="panel-head"><div><h2>Queue controls</h2><div class="panel-desc">Manage the shared Telegram and dashboard queue.</div></div><span class="section-tag">LIVE CONTROL</span></div>
    <div class="control-card"><div class="control-state"><div class="state-orb" id="state-orb">▶</div><div><strong id="control">Loading queue state…</strong><small id="control-sub">Global processing state</small></div></div><button class="btn" id="global-toggle" type="button" onclick="toggleGlobal()">Pause all</button></div>
    <div class="activity-label" style="margin-top:18px">CURRENT ACTIVITY</div><pre class="activity" id="activity">Waiting for activity…</pre>
    <div class="footerline"><span>Shared queue · Telegram compatible</span><span id="activity-state">Monitoring</span></div>
