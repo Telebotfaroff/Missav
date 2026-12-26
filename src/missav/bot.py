@@ -598,7 +598,7 @@ class MediaBot:
         self._save_global_delivery_settings()
 
     def _set_filenext_chat_id(self, chat_id: int | str | None) -> None:
-self.filenext_chat_id = chat_id
+        self.filenext_chat_id = chat_id
         self._save_global_delivery_settings()
 
     def _set_filenext_api_key(self, api_key: str | None) -> None:
