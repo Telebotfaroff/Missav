@@ -1720,7 +1720,7 @@ class MediaBot:
         except asyncio.CancelledError:
             if job.id in self._dashboard_pause_job_ids:
                 self._dashboard_pause_job_ids.discard(job.id)
-                await asyncio.to_thread(self.job_store.set_status, job.id, "queued", error="Paused from dashboard")
+                await asyncio.to_thread(self.job_store.requeue_paused, job.id)
                 self._queue_wakeup.set()
                 return
             if job.id in self._dashboard_cancel_job_ids:
