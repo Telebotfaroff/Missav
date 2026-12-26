@@ -121,6 +121,7 @@ class MediaBot:
         self._dashboard_activity = "Waiting for the first queue job."
         self._dashboard_url_announced = False
         self._dashboard_last_url: str | None = None
+        self._dashboard_current_url: str | None = None
         self.dashboard_host = DashboardHost(
             port=max(1024, int(os.getenv("DASHBOARD_PORT", "8765"))),
             status_provider=self._dashboard_status_snapshot,
@@ -149,6 +150,7 @@ class MediaBot:
         }
 
     async def _announce_dashboard_url(self, url: str) -> None:
+        self._dashboard_current_url = url
         if url == self._dashboard_last_url:
             return
         chat_value = os.getenv("DASHBOARD_ANNOUNCE_CHAT_ID", "").strip()
@@ -449,7 +451,7 @@ class MediaBot:
             "/auto off — Pause automatic scanning",
         ]
         if owner:
-            lines.extend(["", "**🛑 Owner controls**", "/cancel — Cancel active and queued jobs, stop model runs, pause scanning"])
+            lines.extend(["", "**🛑 Owner controls**", "/cancel — Cancel active and queued jobs, stop model runs, pause scanning", "/dashboard — Get the current private dashboard URL"])
         lines.extend(["", "**Quick use**", "• Search: send a title or keyword.", "• Single download: send a video URL.", "• Batch download: send a people, collection, category or listing URL.", "• Upload destination: configure it with /upload."])
         text = "\n".join(lines)
         if edit:
@@ -483,6 +485,20 @@ class MediaBot:
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
             await self._show_command_catalog(message)
+
+        @self.app.on_message(filters.private & filters.command("dashboard"))
+        async def dashboard_url_handler(_client, message):
+            if message.from_user.id not in self.owner_ids:
+                return await message.reply_text("⛔ This command is available to configured bot owners only.")
+            url = self._dashboard_current_url
+            if not url:
+                return await message.reply_text(
+                    "⏳ The dashboard tunnel is not ready yet. Try /dashboard again in a few seconds."
+                )
+            await message.reply_text(
+                f"🌐 **CURRENT MISSAV DASHBOARD**\\n\\n{url}\\n\\nKeep this private link secure.",
+                disable_web_page_preview=True,
+            )
 
         @self.app.on_callback_query(filters.regex(r"^commands$"))
         async def commands_callback(_client, query):
@@ -2561,6 +2577,7 @@ class MediaBot:
                     BotCommand("start", "Open the main menu"),
                     BotCommand("help", "Show bot help"),
                     BotCommand("commands", "List all bot commands"),
+                    BotCommand("dashboard", "Get the current dashboard URL (owner only)"),
                     BotCommand("sites", "List available websites"),
                     BotCommand("site", "Set your default search site"),
                     BotCommand("upload", "Configure Telegram/FileNext/Both delivery"),
