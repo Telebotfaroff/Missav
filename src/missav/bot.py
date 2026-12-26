@@ -548,7 +548,7 @@ class MediaBot:
             log.info("Sending /start menu reply: user_id=%s", user_id)
             try:
                 await message.reply_text(
-                    "🎬 **MEDIA BOT**\\n\\nSearch Neporn and 1PORN, or send a supported "
+                    "🎬 **MEDIA BOT**\n\nSearch Neporn and 1PORN, or send a supported "
                     "media, people, collection, category or listing URL to start downloading.",
                     reply_markup=keyboard,
                 )
