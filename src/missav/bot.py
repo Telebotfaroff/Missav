@@ -511,10 +511,29 @@ class MediaBot:
         else:
             await message.reply_text(text, disable_web_page_preview=True)
     def _register_handlers(self) -> None:
+        log.info("Registering Telegram message handlers.")
         @self.app.on_message(filters.private & filters.command(["start", "help"]))
         async def start_handler(_client, message):
-            if not self._allowed(message.from_user.id):
-                return await message.reply_text("⛔ Access denied.")
+            user_id = message.from_user.id if message.from_user else None
+            command = (message.text or "").split(maxsplit=1)[0].split("@")[0].lstrip("/")
+            log.info(
+                "Incoming private /%s update: user_id=%s chat_id=%s message_id=%s",
+                command or "unknown",
+                user_id,
+                message.chat.id if message.chat else None,
+                message.id,
+            )
+            if user_id is None:
+                log.warning("Ignoring /start or /help update without from_user.")
+                return
+            if not self._allowed(user_id):
+                log.warning("Private /%s denied by OWNER_IDS: user_id=%s", command, user_id)
+                try:
+                    await message.reply_text("⛔ Access denied.")
+                    log.info("Access-denied reply sent: user_id=%s", user_id)
+                except Exception:
+                    log.exception("Failed to send access-denied reply: user_id=%s", user_id)
+                return
             keyboard = InlineKeyboardMarkup([
                 [InlineKeyboardButton("📚 All commands", callback_data="commands")],
                 [InlineKeyboardButton("🔎 Search all sites", callback_data="search:all"),
@@ -526,12 +545,18 @@ class MediaBot:
                  InlineKeyboardButton("🤖 Auto scan", callback_data="auto")],
                 [InlineKeyboardButton("📥 Downloads help", callback_data="help:downloads")],
             ])
-            await message.reply_text(
-                "🎬 **MEDIA BOT**\n\nSearch Neporn and 1PORN, or send a supported "
-                "media, people, collection, category or listing URL to start downloading.",
-                reply_markup=keyboard,
-            )
+            log.info("Sending /start menu reply: user_id=%s", user_id)
+            try:
+                await message.reply_text(
+                    "🎬 **MEDIA BOT**\\n\\nSearch Neporn and 1PORN, or send a supported "
+                    "media, people, collection, category or listing URL to start downloading.",
+                    reply_markup=keyboard,
+                )
+                log.info("Private /start menu reply sent: user_id=%s message_id=%s", user_id, message.id)
+            except Exception:
+                log.exception("Failed to send private /start menu reply: user_id=%s", user_id)
 
+        log.info("Telegram /start and /help handlers registered.")
         @self.app.on_message(filters.private & filters.command("commands"))
         async def commands_handler(_client, message):
             if not self._allowed(message.from_user.id):
