@@ -37,10 +37,15 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#cbd5e1}
 <body>
 <h1>Missav Control Center</h1><div class="muted" id="updated">Connecting…</div>
 <div class="grid" id="counts"></div>
+<section><h2>Download controls</h2><div id="control" class="muted">Loading…</div><p><button id="global-toggle" type="button" onclick="toggleGlobal()">Pause all downloads</button></p><div id="notice" class="muted" role="status"></div></section>
 <section><h2>Current activity</h2><pre id="activity">Waiting for activity…</pre></section>
-<section><h2>Recent jobs</h2><div style="overflow-x:auto"><table><thead><tr><th>ID</th><th>Status</th><th>Source</th><th>Updated</th></tr></thead><tbody id="jobs"></tbody></table></div></section>
+<section><h2>Recent jobs</h2><div style="overflow-x:auto"><table><thead><tr><th>ID</th><th>Status</th><th>Source</th><th>Updated</th><th>Action</th></tr></thead><tbody id="jobs"></tbody></table></div></section>
 <script>
 const token=new URLSearchParams(location.search).get("token");
+let paused=false;
+async function action(path){const r=await fetch(path+"?token="+encodeURIComponent(token||""),{method:"POST",cache:"no-store"});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||"Action failed");document.getElementById("notice").textContent=d.message||"Updated";await refresh()}
+async function jobAction(id,verb){try{await action("/api/jobs/"+id+"/"+verb)}catch(e){document.getElementById("notice").textContent=e.message}}
+async function toggleGlobal(){try{await action(paused?"/api/control/resume":"/api/control/pause")}catch(e){document.getElementById("notice").textContent=e.message}}
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 async function refresh(){
  try{
@@ -50,7 +55,8 @@ async function refresh(){
   document.getElementById("updated").textContent="Last refreshed "+new Date().toLocaleTimeString();
   document.getElementById("counts").innerHTML=Object.entries(d.counts||{}).map(([k,v])=>'<div class="card"><div class="muted">'+esc(k)+'</div><div class="value">'+esc(v)+'</div></div>').join("");
   document.getElementById("activity").textContent=d.activity||"No active transfer";
-  document.getElementById("jobs").innerHTML=(d.jobs||[]).map(j=>'<tr><td>#'+esc(j.id)+'</td><td class="status">'+esc(j.status)+'</td><td>'+esc(j.source)+'</td><td>'+esc(j.updated_at)+'</td></tr>').join("")||'<tr><td colspan="4">No jobs yet</td></tr>';
+  paused=!!d.paused;document.getElementById("control").textContent=paused?"Downloads paused":"Downloads running";document.getElementById("global-toggle").textContent=paused?"Resume all downloads":"Pause all downloads";
+  document.getElementById("jobs").innerHTML=(d.jobs||[]).map(j=>{const action=(j.status==="queued"||j.status==="running")?'<button type="button" onclick="jobAction('+Number(j.id)+',&#39;cancel&#39;)">Stop</button>':j.status==="failed"?'<button type="button" onclick="jobAction('+Number(j.id)+',&#39;retry&#39;)">Retry</button>':"";return '<tr><td>#'+esc(j.id)+'</td><td class="status">'+esc(j.status)+'</td><td>'+esc(j.source)+'</td><td>'+esc(j.updated_at)+'</td><td>'+action+'</td></tr>'}).join("")||'<tr><td colspan="5">No jobs yet</td></tr>';
  }catch(e){document.getElementById("updated").textContent=e.message}
 }
 refresh();setInterval(refresh,3000);
@@ -61,10 +67,11 @@ refresh();setInterval(refresh,3000);
 class DashboardHost:
     """Serve a token-protected dashboard and expose it through cloudflared."""
 
-    def __init__(self, *, port: int, status_provider, on_public_url) -> None:
+    def __init__(self, *, port: int, status_provider, on_public_url, action_provider=None) -> None:
         self.port = port
         self.status_provider = status_provider
         self.on_public_url = on_public_url
+        self.action_provider = action_provider
         self.token = os.getenv("DASHBOARD_TOKEN", "").strip() or secrets.token_urlsafe(28)
         self.server: asyncio.AbstractServer | None = None
         self.tunnel: asyncio.subprocess.Process | None = None
@@ -157,6 +164,7 @@ class DashboardHost:
             method, target = parts[0], parts[1]
 
             header_bytes = 0
+            content_length = 0
             while True:
                 line = await asyncio.wait_for(reader.readline(), timeout=5)
                 header_bytes += len(line)
@@ -165,24 +173,38 @@ class DashboardHost:
                     return
                 if line in (b"\r\n", b"\n", b""):
                     break
-
+                if line.lower().startswith(b"content-length:"):
+                    try:
+                        content_length = int(line.split(b":", 1)[1].strip())
+                    except ValueError:
+                        content_length = -1
+            if content_length < 0 or content_length > 4096:
+                await self._respond(writer, 431, "text/plain", b"Invalid request body size")
+                return
+            body = await asyncio.wait_for(reader.readexactly(content_length), timeout=5) if content_length else b""
             parsed = urlsplit(target)
             params = parse_qs(parsed.query)
             supplied = (params.get("token") or [""])[0]
-            if method != "GET":
-                await self._respond(writer, 405, "text/plain", b"Method not allowed")
-            elif not hmac.compare_digest(supplied, self.token):
+            if not hmac.compare_digest(supplied, self.token):
                 await self._respond(writer, 401, "text/plain", b"Unauthorized")
-            elif parsed.path == "/":
+            elif method == "GET" and parsed.path == "/":
                 await self._respond(
                     writer, 200, "text/html; charset=utf-8", _DASHBOARD_HTML.encode()
                 )
-            elif parsed.path == "/api/status":
+            elif method == "GET" and parsed.path == "/api/status":
                 payload = await asyncio.to_thread(self.status_provider)
                 await self._respond(
                     writer, 200, "application/json; charset=utf-8",
                     json.dumps(payload).encode(),
                 )
+            elif method == "POST" and parsed.path.startswith("/api/") and self.action_provider is not None:
+                try:
+                    result = await self.action_provider(parsed.path, body)
+                    await self._respond(writer, 200, "application/json; charset=utf-8", json.dumps(result).encode())
+                except (ValueError, KeyError) as exc:
+                    await self._respond(writer, 400, "application/json; charset=utf-8", json.dumps({"error": str(exc)}).encode())
+            elif method not in {"GET", "POST"}:
+                await self._respond(writer, 405, "text/plain", b"Method not allowed")
             else:
                 await self._respond(writer, 404, "text/plain", b"Not found")
         except (TimeoutError, asyncio.LimitOverrunError):
@@ -201,7 +223,7 @@ class DashboardHost:
         writer: asyncio.StreamWriter, status: int, content_type: str, body: bytes
     ) -> None:
         labels = {
-            200: "OK", 401: "Unauthorized", 404: "Not Found",
+            200: "OK", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found",
             405: "Method Not Allowed", 431: "Request Header Fields Too Large",
         }
         headers = (
