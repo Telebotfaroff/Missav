@@ -88,9 +88,8 @@ class MediaBot:
         self._settings_path = self.download_dir / "bot-settings.json"
         self._user_settings = self._load_user_settings()
         self._load_global_delivery_settings()
-        self.progress_notifications = (
-            self._user_settings.get("__global__", {}).get("progress_notifications", "1") != "0"
-        )
+        # Status notifications are manual-only by default; /queue is the live status view.
+        self.progress_notifications = False
         self._pending_upload_channel: set[int] = set()
         self._pending_filenext_channel: set[int] = set()
         self._pending_filenext_key: set[int] = set()
@@ -199,6 +198,10 @@ class MediaBot:
         ]])
 
     async def _ensure_queue_dashboard(self, chat_id: int | str):
+        # Do not create unsolicited Telegram queue dashboards. Owners can request
+        # the current queue state explicitly with /queue.
+        if not self.progress_notifications:
+            return None
         key = str(chat_id)
         state = self._queue_dashboards.setdefault(key, {
             "chat_id": chat_id,
@@ -306,7 +309,9 @@ class MediaBot:
                 await self._update_queue_dashboard(state["chat_id"])
 
     async def _send_telegram_status_message(self, *, chat_id: int | str, text: str):
-        """Send an optional status message through the shared Telegram guard."""
+        """Send a status message only when automatic notifications are enabled."""
+        if not self.progress_notifications:
+            return None
         return await self.app.send_message(chat_id=chat_id, text=text)
 
     async def _edit_telegram_status(self, message, text: str, **kwargs):
@@ -363,7 +368,8 @@ class MediaBot:
 
     def _load_global_delivery_settings(self) -> None:
         saved = self._user_settings.get("__global__", {})
-        self.progress_notifications = saved.get("progress_notifications", "1") != "0"
+        # Automatic Telegram status notifications are intentionally disabled.
+        self.progress_notifications = False
         if "upload_chat_id" in saved:
             telegram = saved.get("upload_chat_id", "")
             self.upload_chat_id = int(telegram) if telegram and str(telegram).lstrip("-").isdigit() else telegram or None
@@ -584,17 +590,6 @@ class MediaBot:
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
             await self._show_notification_settings(message)
-
-        @self.app.on_callback_query(filters.regex(r"^progress_notifications:(on|off)$"))
-        async def progress_notifications_callback(_client, query):
-            if not self._allowed(query.from_user.id):
-                return await query.answer("Access denied.", show_alert=True)
-            enabled = query.data.endswith(":on")
-            self._set_progress_notifications(enabled)
-            await query.answer(
-                "Progress notifications enabled." if enabled else "Progress notifications paused."
-            )
-            await self._show_notification_settings(query.message, edit=True)
 
         @self.app.on_callback_query(filters.regex(r"^upload_settings$"))
         async def upload_settings_callback(_client, query):
@@ -1456,23 +1451,18 @@ class MediaBot:
         return video, quality
 
     async def _show_notification_settings(self, message, *, edit: bool = False) -> None:
-        enabled = self.progress_notifications
         body = (
-            "🔔 **NOTIFICATION SETTINGS**\\n\\n"
-            f"**Transfer progress notifications:** {'ON' if enabled else 'OFF'}\\n\\n"
-            "When OFF, routine download/upload progress updates are paused. "
-            "Transfers continue normally; final completion and failure messages remain enabled."
+            "🔕 **NOTIFICATION SETTINGS**\\n\\n"
+            "**Automatic Telegram status notifications: OFF**\\n\\n"
+            "The bot will not send automatic queue dashboards, transfer progress, "
+            "completion/failure alerts, or watch-scan summaries.\\n\\n"
+            "Use /queue whenever you want to manually check the current queue. "
+            "Video uploads and FileNext share-link delivery are unaffected."
         )
-        keyboard = InlineKeyboardMarkup([[
-            InlineKeyboardButton(
-                "🔕 Turn OFF" if enabled else "🔔 Turn ON",
-                callback_data="progress_notifications:off" if enabled else "progress_notifications:on",
-            )
-        ]])
         if edit:
-            await message.edit_text(body, reply_markup=keyboard)
+            await message.edit_text(body)
         else:
-            await message.reply_text(body, reply_markup=keyboard)
+            await message.reply_text(body)
 
     async def _show_upload_settings(self, message, *, edit: bool = False) -> None:
         telegram_channel = str(self.upload_chat_id) if self.upload_chat_id is not None else "Not configured"
@@ -1931,6 +1921,10 @@ class MediaBot:
         async def edit_status(text, *, force: bool = False) -> None:
             nonlocal last_edit
             rendered = text() if callable(text) else text
+            # Never emit automatic progress/status edits. Command replies such as
+            # /queue remain available when the owner explicitly asks for them.
+            if not self.progress_notifications:
+                return
             if dashboard_chat_id is not None:
                 if (
                     "UPLOAD CENTER" in rendered or "TELEGRAM" in rendered
@@ -1944,8 +1938,6 @@ class MediaBot:
                     await self._update_queue_dashboard(
                         dashboard_chat_id, download=rendered, force=False
                     )
-                return
-            if not self.progress_notifications and not force:
                 return
             elapsed = time.monotonic() - last_edit
             if elapsed < 30.0 and not force:
@@ -2601,7 +2593,7 @@ class MediaBot:
                     BotCommand("sites", "List available websites"),
                     BotCommand("site", "Set your default search site"),
                     BotCommand("upload", "Configure Telegram/FileNext/Both delivery"),
-                    BotCommand("notifications", "Turn progress notifications on/off"),
+                    BotCommand("notifications", "View manual-only notification settings"),
                     BotCommand("queue", "View download queue"),
                     BotCommand("watch", "Save a page: /watch URL"),
                     BotCommand("watches", "List saved pages"),
