@@ -127,7 +127,7 @@ class MediaBot:
                 async with self._telegram_notification_lock:
                     try:
                         result = await _original(*args, **kwargs)
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         if type(exc).__name__ == "FloodWait":
                             self._record_telegram_flood_wait(exc, action=_name)
                         raise
