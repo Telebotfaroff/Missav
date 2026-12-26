@@ -288,6 +288,11 @@ class MediaBot:
                 self._queue_wakeup.set()
                 self._dashboard_activity = "All active and queued jobs cancelled from dashboard."
                 return {"type": "message", "message": f"Global cancellation complete. Jobs cancelled: {cancelled}. Automatic scanning is OFF; completed history was kept."}
+            if command == "/dlstop":
+                if not self._model_run_task or self._model_run_task.done():
+                    return {"type": "message", "message": "No random-model run is active."}
+                self._model_run_stop.set()
+                return {"type": "message", "message": "Stop requested. The current model will finish; no next model will start."}
             if command == "/resume":
                 self._dashboard_paused = False
                 self._queue_wakeup.set()
@@ -392,12 +397,12 @@ class MediaBot:
         for chat_id in candidates:
             for attempt in range(1, 4):
                 try:
-                    await self.app.send_message(
-                        chat_id=chat_id,
+                    await self.app.send_message(chat_id=chat_id,
                         text=f"🌐 **MISSAV DASHBOARD READY**\n\n{url}\n\nKeep this private link secure.",
                         disable_web_page_preview=True,
                     )
-                    self._dashboard_url_announced = Trueself._dashboard_last_url = url
+                    self._dashboard_url_announced = True
+                    self._dashboard_last_url = url
                     log.info("Public dashboard URL announced to Telegram chat %s", chat_id)
                     return
                 except Exception as exc:
@@ -791,11 +796,12 @@ class MediaBot:
             )
             self._model_run_task.add_done_callback(self._consume_model_task_result)
             await message.reply_text(
-                f"🎲 **{site.upper()} random-model run started**\n"
-                "I’ll randomize the discovered model list, queue every video from one model, "
+                f"🎲 **{site.upper()} random-model run started**\n""I’ll randomize the discovered model list, queue every video from one model, "
                 "wait for that model’s queued uploads to finish, then move to the next model.\n"
                 "Use /dlstop to stop after the current model."
-            )@self.app.on_message(filters.private & filters.command("dlstop"))
+            )
+
+        @self.app.on_message(filters.private & filters.command("dlstop"))
         async def random_model_stop_command(_client, message):
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
@@ -1188,13 +1194,12 @@ class MediaBot:
                 f"⚙️ **Default search site**\nCurrent: **{self._site_label(current)}**\n\n"
                 "Choose which website(s) plain-text searches should use by default:",
                 reply_markup=InlineKeyboardMarkup(buttons),
-            )
-
-        @self.app.on_callback_query(filters.regex(r"^sitepref:"))
+            )@self.app.on_callback_query(filters.regex(r"^sitepref:"))
         async def site_preference_callback(_client, query):
             if not self._allowed(query.from_user.id):
                 return await query.answer("Access denied.", show_alert=True)
-            site = query.data.split(":", 1)[1]if site not in {"both", "neporn", "1porn"}:
+            site = query.data.split(":", 1)[1]
+            if site not in {"both", "neporn", "1porn"}:
                 return await query.answer("Invalid site.", show_alert=True)
             self._set_default_search_site(query.from_user.id, site)
             await query.answer("Default saved.")
@@ -1588,12 +1593,12 @@ class MediaBot:
 
         status = await self._ensure_queue_dashboard(message.chat.id)
         batch_id = uuid.uuid4().hex
-        batch = {
-            "status": status,
+        batch = {"status": status,
             "total": 0,
             "completed": 0,
             "failed": 0,
-            "current": None,"duplicates": 0,
+            "current": None,
+            "duplicates": 0,
             "queue_errors": 0,
             "producer_done": False,
         }
@@ -1986,13 +1991,12 @@ class MediaBot:
                     await self._edit_batch_status(batch)
         finally:
             self._job_tasks.pop(job.id, None)
-            download_ready.set()
-
-    async def _process_queue(self) -> None:
+            download_ready.set()async def _process_queue(self) -> None:
         current_task = None
         self._prefetch_job_task = None
         try:
-            while True:if self._dashboard_paused:
+            while True:
+                if self._dashboard_paused:
                     self._queue_wakeup.clear()
                     try:
                         await asyncio.wait_for(self._queue_wakeup.wait(), timeout=3.0)
@@ -2386,12 +2390,12 @@ class MediaBot:
                     progress=upload_progress,
                     progress_args=(status,),
                 )
-                outcomes.append("Telegram")
-                await update_upload_status("Telegram", "✅ Upload complete")
+                outcomes.append("Telegram")await update_upload_status("Telegram", "✅ Upload complete")
 
             async def upload_filenext() -> None:
                 if file_next_chat_id is None:
-                    raise RuntimeError("No chat is available for the FileNext share link. Set a FileNext link channel in /upload.")await update_upload_status("FileNext", "⏳ Preparing resumable upload…", force=True)
+                    raise RuntimeError("No chat is available for the FileNext share link. Set a FileNext link channel in /upload.")
+                await update_upload_status("FileNext", "⏳ Preparing resumable upload…", force=True)
 
                 filenext_started_at = time.monotonic()
 
@@ -2785,12 +2789,13 @@ class MediaBot:
 
         videos = []
         seen = set()
-        for page in pages:
-            for video in page.items:
+        for page in pages:for video in page.items:
                 identity = video.video_id or video.url
                 if identity not in seen:
                     seen.add(identity)
-                    videos.append(video)# First walk the saved page's pagination to establish a baseline.
+                    videos.append(video)
+
+        # First walk the saved page's pagination to establish a baseline.
         # This prevents enabling auto mode from downloading the entire old catalog.
         if not watch.baseline_complete:
             keys = [video.video_id or video.url for video in videos]
@@ -2951,8 +2956,3 @@ class MediaBot:
                 except asyncio.CancelledError:
                     pass
             if started and self.backup_manager is not None:
-                await self.backup_manager.backup_now()
-            await self.dashboard_host.stop()
-            if started:
-                await self.app.stop()
-            await self.http.aclose()

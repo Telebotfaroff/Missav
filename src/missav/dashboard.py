@@ -263,6 +263,9 @@ class DashboardHost:
                     await self._respond(writer, 200, "application/json; charset=utf-8", json.dumps(result).encode())
                 except (ValueError, KeyError) as exc:
                     await self._respond(writer, 400, "application/json; charset=utf-8", json.dumps({"error": str(exc)}).encode())
+                except Exception as exc:
+                    log.exception("Dashboard action failed: %s", parsed.path)
+                    await self._respond(writer, 500, "application/json; charset=utf-8", json.dumps({"error": f"{type(exc).__name__}: {str(exc)[:400]}"}).encode())
             elif method not in {"GET", "POST"}:
                 await self._respond(writer, 405, "text/plain", b"Method not allowed")
             else:
