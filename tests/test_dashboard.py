@@ -8,7 +8,7 @@ from missav.dashboard import _PUBLIC_URL_RE, DashboardHost
 @pytest.mark.asyncio
 async def test_dashboard_requires_token_and_serves_status(monkeypatch):
     monkeypatch.setenv("CLOUDFLARED_BIN", "")
-    monkeypatch.setattr("missav.dashboard.shutil.which", lambda _name: None)
+    monkeypatch.setattr("missav.dashboard._resolve_cloudflared", lambda: None)
     host = DashboardHost(
         port=0,
         status_provider=lambda: {"counts": {"Queued": 2}, "activity": "Downloading"},
