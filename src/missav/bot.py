@@ -1798,7 +1798,7 @@ class MediaBot:
                 return await message.reply_text("⚠️ The bot needs channel administrator status and permission to post.")
             resolved_id = int(chat.id)
             self._set_filenext_chat_id(resolved_id)
-self._pending_filenext_channel.discard(user_id)
+            self._pending_filenext_channel.discard(user_id)
             title = getattr(chat, "title", None) or getattr(chat, "username", None) or str(resolved_id)
             await message.reply_text(f"✅ **FileNext link channel saved**\n\n📣 {title}\n🆔 {resolved_id}")
             await self._show_upload_settings(message)
