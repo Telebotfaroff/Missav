@@ -82,7 +82,8 @@ class MediaBot:
         self._queue_worker_task: asyncio.Task | None = None
         self._active_job_id: int | None = None
         self._cancel_current_job = False
-        self._dashboard_paused = False
+        # Prevent queued jobs from restarting automatically after a process restart.
+        self._dashboard_paused = True
         self._dashboard_pause_job_ids: set[int] = set()
         self._dashboard_cancel_job_ids: set[int] = set()
         self._job_tasks: dict[int, asyncio.Task] = {}
@@ -562,6 +563,27 @@ class MediaBot:
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
             await self._show_command_catalog(message)
+
+        @self.app.on_message(filters.private & filters.command("pause"))
+        async def pause_queue_handler(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+            self._dashboard_paused = True
+            self._dashboard_activity = "Download queue paused from Telegram."
+            await message.reply_text(
+                "⏸ **Download queue paused.**\\n"
+                "The current transfer may finish, but no new queued job will start.\\n"
+                "Use /resume when you are ready."
+            )
+
+        @self.app.on_message(filters.private & filters.command("resume"))
+        async def resume_queue_handler(_client, message):
+            if not self._allowed(message.from_user.id):
+                return await message.reply_text("⛔ Access denied.")
+            self._dashboard_paused = False
+            self._queue_wakeup.set()
+            self._dashboard_activity = "Downloads resumed from Telegram."
+            await message.reply_text("▶️ **Download queue resumed.** Pending jobs can now start.")
 
         @self.app.on_message(filters.private & filters.command("dashboard"))
         async def dashboard_url_handler(_client, message):
@@ -2684,6 +2706,8 @@ class MediaBot:
                     BotCommand("help", "Show bot help"),
                     BotCommand("commands", "List all bot commands"),
                     BotCommand("dashboard", "Get the current dashboard URL (owner only)"),
+                    BotCommand("pause", "Pause starting new queued downloads"),
+                    BotCommand("resume", "Resume the download queue"),
                     BotCommand("sites", "List available websites"),
                     BotCommand("site", "Set your default search site"),
                     BotCommand("upload", "Configure Telegram/FileNext/Both delivery"),
@@ -2727,7 +2751,11 @@ class MediaBot:
                     self.backup_manager.run(),
                     name="missav-telegram-backup",
                 )
-            log.info("Missav bot started; sites=%s", ", ".join(self.registry.list_sites()))
+            log.info(
+                "Missav bot started with download queue PAUSED; pending jobs are preserved. "
+                "Use /resume or the dashboard to start them. sites=%s",
+                ", ".join(self.registry.list_sites()),
+            )
             await asyncio.Event().wait()
         finally:
             self._queue_worker_shutdown = True
