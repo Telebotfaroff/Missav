@@ -119,6 +119,7 @@ class MediaBot:
         self._install_telegram_notification_guard()
         self._dashboard_activity = "Waiting for the first queue job."
         self._dashboard_url_announced = False
+        self._dashboard_last_url: str | None = None
         self.dashboard_host = DashboardHost(
             port=max(1024, int(os.getenv("DASHBOARD_PORT", "8765"))),
             status_provider=self._dashboard_status_snapshot,
@@ -147,7 +148,7 @@ class MediaBot:
         }
 
     async def _announce_dashboard_url(self, url: str) -> None:
-        if self._dashboard_url_announced:
+        if url == self._dashboard_last_url:
             return
         chat_value = os.getenv("DASHBOARD_ANNOUNCE_CHAT_ID", "").strip()
         preferred_chat = int(chat_value) if chat_value.lstrip("-").isdigit() else None
@@ -172,6 +173,7 @@ class MediaBot:
                         disable_web_page_preview=True,
                     )
                     self._dashboard_url_announced = True
+                    self._dashboard_last_url = url
                     log.info("Public dashboard URL announced to Telegram chat %s", chat_id)
                     return
                 except Exception as exc:
