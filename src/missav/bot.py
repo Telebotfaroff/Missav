@@ -2198,7 +2198,7 @@ class MediaBot:
                     )
                 return
             return  # Routine transfer progress is web-dashboard-only.
-elapsed = time.monotonic() - last_edit
+            elapsed = time.monotonic() - last_edit
             if elapsed < 30.0 and not force:
                 return
             if elapsed < 30.0 and force:
