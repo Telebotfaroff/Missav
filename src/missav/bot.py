@@ -83,6 +83,10 @@ class MediaBot:
         self._queue_worker_task: asyncio.Task | None = None
         self._active_job_id: int | None = None
         self._cancel_current_job = False
+        self._dashboard_paused = False
+        self._dashboard_pause_job_ids: set[int] = set()
+        self._dashboard_cancel_job_ids: set[int] = set()
+        self._job_tasks: dict[int, asyncio.Task] = {}
         self._queue_worker_shutdown = False
         self._scanner_task: asyncio.Task | None = None
         self._backup_task: asyncio.Task | None = None
@@ -126,6 +130,7 @@ class MediaBot:
             port=max(1024, int(os.getenv("DASHBOARD_PORT", "8765"))),
             status_provider=self._dashboard_status_snapshot,
             on_public_url=self._announce_dashboard_url,
+            action_provider=self._dashboard_action,
         )
         if self.backup_manager is not None:
             self.backup_manager.app = self.app
@@ -143,11 +148,59 @@ class MediaBot:
                 "Cancelled": counts.get("cancelled", 0),
             },
             "activity": self._dashboard_activity,
+            "paused": self._dashboard_paused,
             "jobs": [
                 {"id": job.id, "status": job.status, "source": job.source[:180], "updated_at": job.updated_at}
                 for job in jobs
             ],
         }
+
+    async def _dashboard_action(self, path: str, body: bytes) -> dict:
+        if body:
+            raise ValueError("Request body is not supported")
+        if path == "/api/control/pause":
+            self._dashboard_paused = True
+            tasks = []
+            for job_id, task in list(self._job_tasks.items()):
+                if not task.done():
+                    self._dashboard_pause_job_ids.add(job_id)
+                    task.cancel()
+                    tasks.append(task)
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            self._dashboard_activity = "Downloads paused from dashboard."
+            return {"message": "All downloads paused."}
+        if path == "/api/control/resume":
+            self._dashboard_paused = False
+            self._queue_wakeup.set()
+            self._dashboard_activity = "Downloads resumed from dashboard."
+            return {"message": "Download queue resumed."}
+        match = re.fullmatch(r"/api/jobs/(\\d+)/(cancel|retry)", path)
+        if not match:
+            raise ValueError("Unknown dashboard action")
+        job_id, verb = int(match.group(1)), match.group(2)
+        job = await asyncio.to_thread(self.job_store.get, job_id)
+        if job is None:
+            raise KeyError(f"Job #{job_id} does not exist")
+        if verb == "cancel":
+            if job.status == "queued":
+                await asyncio.to_thread(self.job_store.set_status, job_id, "cancelled", error="Cancelled from dashboard")
+            elif job.status == "running":
+                task = self._job_tasks.get(job_id)
+                if task is None or task.done():
+                    raise ValueError("This job is finishing; refresh and try again")
+                self._dashboard_cancel_job_ids.add(job_id)
+                task.cancel()
+            else:
+                raise ValueError(f"Job #{job_id} is already {job.status}")
+            self._dashboard_activity = f"Job #{job_id} stopped from dashboard."
+            self._queue_wakeup.set()
+            return {"message": f"Job #{job_id} stopped."}
+        if job.status != "failed":
+            raise ValueError("Only failed jobs can be retried")
+        await asyncio.to_thread(self.job_store.retry_failed, job_id)
+        self._queue_wakeup.set()
+        return {"message": f"Job #{job_id} added back to the queue."}
 
     async def _announce_dashboard_url(self, url: str) -> None:
         self._dashboard_current_url = url
@@ -1639,6 +1692,7 @@ class MediaBot:
         self, job: Job, *, upload_gate: asyncio.Event, download_ready: asyncio.Event
     ) -> None:
         batch = None
+        self._job_tasks[job.id] = asyncio.current_task()
         try:
             video, quality = self._restore_job_media(job.payload)
             batch_id = job.payload.get("batch_id")
@@ -1664,6 +1718,15 @@ class MediaBot:
                 await self._edit_batch_status(batch)
             log.info("Queue job %s completed: %s", job.id, video.url)
         except asyncio.CancelledError:
+            if job.id in self._dashboard_pause_job_ids:
+                self._dashboard_pause_job_ids.discard(job.id)
+                await asyncio.to_thread(self.job_store.set_status, job.id, "queued", error="Paused from dashboard")
+                self._queue_wakeup.set()
+                return
+            if job.id in self._dashboard_cancel_job_ids:
+                self._dashboard_cancel_job_ids.discard(job.id)
+                await asyncio.to_thread(self.job_store.set_status, job.id, "cancelled", error="Cancelled from dashboard")
+                return
             if self._cancel_current_job:
                 await asyncio.to_thread(
                     self.job_store.set_status, job.id, "cancelled",
@@ -1712,6 +1775,7 @@ class MediaBot:
                     batch["current"] = None
                     await self._edit_batch_status(batch)
         finally:
+            self._job_tasks.pop(job.id, None)
             download_ready.set()
 
     async def _process_queue(self) -> None:
@@ -1719,6 +1783,13 @@ class MediaBot:
         self._prefetch_job_task = None
         try:
             while True:
+                if self._dashboard_paused:
+                    self._queue_wakeup.clear()
+                    try:
+                        await asyncio.wait_for(self._queue_wakeup.wait(), timeout=3.0)
+                    except TimeoutError:
+                        pass
+                    continue
                 if current_task is None:
                     async with self._queue_claim_lock:
                         job = await asyncio.to_thread(self.job_store.claim_next)
