@@ -1398,7 +1398,7 @@ class MediaBot:
             if not page:
                 return await query.message.reply_text("This batch expired. Send the page URL again.")
             labels = self._batch_qualities.get(token, ())
-preferred = labels[int(choice)] if choice != "best" and choice.isdigit() and int(choice) < len(labels) else None
+            preferred = labels[int(choice)] if choice != "best" and choice.isdigit() and int(choice) < len(labels) else None
             await self._run_batch(query.message, page, preferred, self._batch_limits.get(token))
 
     async def _handle_search(self, message, query: str) -> None:
