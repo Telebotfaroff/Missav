@@ -1998,7 +1998,7 @@ class MediaBot:
                         self._queue_wakeup.clear()
                         try:
                             await asyncio.wait_for(self._queue_wakeup.wait(), timeout=3.0)
-except TimeoutError:
+                        except TimeoutError:
                             pass
                         continue
                     gate = asyncio.Event()
