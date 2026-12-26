@@ -25,7 +25,6 @@ from missav.core.model_discovery import extract_model_profiles
 from missav.core.models import SearchPage, Video, VideoQuality
 from missav.core.registry import SiteRegistry
 from missav.core.telegram_backup import TelegramBackupManager
-
 from missav.dashboard import DashboardHost
 from missav.sites.neporn.adapter import NepornAdapter
 from missav.sites.oneporn.adapter import OnePornAdapter
