@@ -175,7 +175,7 @@ class MediaBot:
             self._queue_wakeup.set()
             self._dashboard_activity = "Downloads resumed from dashboard."
             return {"message": "Download queue resumed."}
-        match = re.fullmatch(r"/api/jobs/(\\d+)/(cancel|retry)", path)
+        match = re.fullmatch(r"/api/jobs/(\d+)/(cancel|retry)", path)
         if not match:
             raise ValueError("Unknown dashboard action")
         job_id, verb = int(match.group(1)), match.group(2)
