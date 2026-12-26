@@ -496,7 +496,7 @@ class MediaBot:
                     "⏳ The dashboard tunnel is not ready yet. Try /dashboard again in a few seconds."
                 )
             await message.reply_text(
-                f"🌐 **CURRENT MISSAV DASHBOARD**\\n\\n{url}\\n\\nKeep this private link secure.",
+                f"🌐 **CURRENT MISSAV DASHBOARD**\n\n{url}\n\nKeep this private link secure.",
                 disable_web_page_preview=True,
             )
 
