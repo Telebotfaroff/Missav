@@ -1198,7 +1198,7 @@ class MediaBot:
         async def sites_callback(_client, query):
             if not self._allowed(query.from_user.id):
                 return await query.answer("Access denied.", show_alert=True)
-await query.answer()
+            await query.answer()
             await query.message.edit_text("🌐 **Enabled websites**\n\n• Neporn\n• 1PORN\n")
 
         @self.app.on_callback_query(filters.regex(r"^help:downloads$"))
