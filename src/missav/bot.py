@@ -1459,10 +1459,10 @@ class MediaBot:
 
     async def _show_notification_settings(self, message, *, edit: bool = False) -> None:
         body = (
-            "🔕 **NOTIFICATION SETTINGS**\\n\\n"
-            "**Automatic Telegram status notifications: OFF**\\n\\n"
+            "🔕 **NOTIFICATION SETTINGS**\n\n"
+            "**Automatic Telegram status notifications: OFF**\n\n"
             "The bot will not send automatic queue dashboards, transfer progress, "
-            "completion/failure alerts, or watch-scan summaries.\\n\\n"
+            "completion/failure alerts, or watch-scan summaries.\n\n"
             "Use /queue whenever you want to manually check the current queue. "
             "Video uploads and FileNext share-link delivery are unaffected."
         )
