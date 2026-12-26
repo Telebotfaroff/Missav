@@ -7,9 +7,13 @@ import hmac
 import json
 import logging
 import os
+import platform
 import re
 import secrets
 import shutil
+import tempfile
+import urllib.request
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 log = logging.getLogger(__name__)
@@ -64,6 +68,50 @@ refresh();setInterval(refresh,3000);
 </body></html>"""
 
 
+def _resolve_cloudflared() -> str | None:
+    """Find cloudflared or download the official Linux binary into the temp cache."""
+    configured = os.getenv("CLOUDFLARED_BIN", "").strip()
+    if configured:
+        return configured
+    found = shutil.which("cloudflared")
+    if found:
+        return found
+    if platform.system() != "Linux":
+        return None
+
+    asset_by_arch = {
+        "x86_64": "cloudflared-linux-amd64",
+        "amd64": "cloudflared-linux-amd64",
+        "aarch64": "cloudflared-linux-arm64",
+        "arm64": "cloudflared-linux-arm64",
+        "armv7l": "cloudflared-linux-arm",
+    }
+    asset = asset_by_arch.get(platform.machine().lower())
+    if not asset:
+        log.warning("No automatic cloudflared download is available for architecture %s", platform.machine())
+        return None
+
+    target = Path(tempfile.gettempdir()) / "missav-bin" / "cloudflared"
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.is_file() or target.stat().st_size < 1_000_000:
+            url = f"https://github.com/cloudflare/cloudflared/releases/latest/download/{asset}"
+            log.info("cloudflared is missing; downloading the official Linux binary")
+            request = urllib.request.Request(url, headers={"User-Agent": "Missav-dashboard"})
+            with urllib.request.urlopen(request, timeout=45) as response, target.open("wb") as output:
+                shutil.copyfileobj(response, output)
+        target.chmod(0o755)
+        if target.stat().st_size < 1_000_000:
+            target.unlink(missing_ok=True)
+            raise RuntimeError("Downloaded cloudflared file is unexpectedly small")
+        log.info("Using automatically downloaded cloudflared binary: %s", target)
+        return str(target)
+    except Exception:
+        target.unlink(missing_ok=True)
+        log.exception("Could not automatically install cloudflared; dashboard will remain local-only")
+        return None
+
+
 class DashboardHost:
     """Serve a token-protected dashboard and expose it through cloudflared."""
 
@@ -94,10 +142,10 @@ class DashboardHost:
             self.port = int(self.server.sockets[0].getsockname()[1])
         log.info("Dashboard server listening on 127.0.0.1:%s", self.port)
 
-        binary = os.getenv("CLOUDFLARED_BIN", "").strip() or shutil.which("cloudflared")
+        binary = await asyncio.to_thread(_resolve_cloudflared)
         if not binary:
             log.warning(
-                "cloudflared executable not found; dashboard is local-only. "
+                "cloudflared is unavailable; dashboard is local-only. "
                 "Install cloudflared or set CLOUDFLARED_BIN."
             )
             return
