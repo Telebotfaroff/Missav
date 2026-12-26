@@ -31,7 +31,7 @@ h1{margin:0 0 6px;font-size:26px}.muted{color:#94a3b8}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin:22px 0}
 .card{background:#151d32;border:1px solid #26334f;border-radius:14px;padding:16px}
 .value{font-size:28px;font-weight:700;margin-top:8px}
-section{background:#151d32;border:1px solid #26334f;border-radius:14px;padding:16px;margin:14px 0}
+input{width:100%;box-sizing:border-box;background:#0b1020;color:#edf2ff;border:1px solid #34425f;border-radius:10px;padding:13px;font-size:15px}button{background:#263b63;color:#fff;border:1px solid #41577f;border-radius:9px;padding:9px 12px;cursor:pointer;margin:4px 4px 4px 0}button:disabled{opacity:.5;cursor:wait}.result{padding:12px 0;border-bottom:1px solid #26334f}.result small{display:block;color:#94a3b8;overflow-wrap:anywhere}section{background:#151d32;border:1px solid #26334f;border-radius:14px;padding:16px;margin:14px 0}
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:10px 8px;border-bottom:1px solid #26334f}
 th{color:#94a3b8;font-weight:600}.status{font-weight:700;text-transform:uppercase}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#cbd5e1}
@@ -41,6 +41,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#cbd5e1}
 <body>
 <h1>Missav Control Center</h1><div class="muted" id="updated">Connecting…</div>
 <div class="grid" id="counts"></div>
+<section><h2>Submit command or link</h2><form id="submit-form"><input id="submit-input" autocomplete="off" placeholder="Search phrase, supported video/listing URL, or /command" maxlength="2000"><p><button id="submit-button" type="submit">Submit</button></p></form><div id="submit-results" role="status" aria-live="polite"></div></section>
 <section><h2>Download controls</h2><div id="control" class="muted">Loading…</div><p><button id="global-toggle" type="button" onclick="toggleGlobal()">Pause all downloads</button></p><div id="notice" class="muted" role="status"></div></section>
 <section><h2>Current activity</h2><pre id="activity">Waiting for activity…</pre></section>
 <section><h2>Recent jobs</h2><div style="overflow-x:auto"><table><thead><tr><th>ID</th><th>Status</th><th>Source</th><th>Updated</th><th>Action</th></tr></thead><tbody id="jobs"></tbody></table></div></section>
@@ -51,6 +52,11 @@ async function action(path){const r=await fetch(path+"?token="+encodeURIComponen
 async function jobAction(id,verb){try{await action("/api/jobs/"+id+"/"+verb)}catch(e){document.getElementById("notice").textContent=e.message}}
 async function toggleGlobal(){try{await action(paused?"/api/control/resume":"/api/control/pause")}catch(e){document.getElementById("notice").textContent=e.message}}
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+async function apiPost(path,payload={}){const r=await fetch(path+"?token="+encodeURIComponent(token||""),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),cache:"no-store"});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||"Request failed");return d}
+function showResult(d){const root=document.getElementById("submit-results");if(d.type==="results"){root.innerHTML='<p>'+esc(d.message)+'</p>'+(d.videos||[]).map(v=>'<div class="result"><strong>'+esc(v.site.toUpperCase()+' · '+v.title)+'</strong><small>'+esc(v.url)+'</small><button type="button" onclick="loadQualities(\''+esc(v.token)+'\')">Load qualities</button></div>').join("");return}if(d.type==="qualities"){root.innerHTML='<p><strong>'+esc(d.title)+'</strong> · '+esc(d.site)+'</p>'+(d.qualities||[]).map(q=>'<button type="button" onclick="chooseQuality(\''+esc(d.token)+'\','+Number(q.index)+')">'+esc(q.label)+(q.size?' · '+esc(q.size):'')+'</button>').join("");return}root.textContent=d.message||"Submitted."}
+async function loadQualities(token){const root=document.getElementById("submit-results");root.textContent="Loading available qualities…";try{showResult(await apiPost("/api/video/"+token))}catch(e){root.textContent=e.message}}
+async function chooseQuality(token,index){const root=document.getElementById("submit-results");root.textContent="Adding to the shared queue…";try{showResult(await apiPost("/api/quality/"+token+"/"+index));await refresh()}catch(e){root.textContent=e.message}}
+document.getElementById("submit-form").addEventListener("submit",async e=>{e.preventDefault();const input=document.getElementById("submit-input"),button=document.getElementById("submit-button"),root=document.getElementById("submit-results");const value=input.value.trim();if(!value)return;button.disabled=true;root.textContent="Processing…";try{showResult(await apiPost("/api/submit",{text:value}))}catch(err){root.textContent="Error: "+err.message}finally{button.disabled=false}});
 async function refresh(){
  try{
   const r=await fetch("/api/status?token="+encodeURIComponent(token||""),{cache:"no-store"});

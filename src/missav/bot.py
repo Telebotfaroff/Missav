@@ -69,6 +69,7 @@ class MediaBot:
         self._batch_limits: dict[str, int | None] = {}
         self._pending_batch_counts: dict[int, str] = {}
         self._pending_searches: dict[str, tuple[int, str]] = {}
+        self._dashboard_videos: dict[str, Video] = {}
         self.job_store = JobStore(self.download_dir / "jobs.sqlite3")
         self._telegram_notification_lock = asyncio.Lock()
         self._telegram_notification_last = 0.0
@@ -156,6 +157,46 @@ class MediaBot:
         }
 
     async def _dashboard_action(self, path: str, body: bytes) -> dict:
+        if path == "/api/submit":
+            try:
+                data = json.loads(body or b"{}")
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                raise ValueError("Enter a valid message.") from exc
+            text = str(data.get("text", "")).strip() if isinstance(data, dict) else ""
+            if not text or len(text) > 2000:
+                raise ValueError("Enter a message (maximum 2,000 characters).")
+            return await self._dashboard_submit(text)
+        match = re.fullmatch(r"/api/video/([a-f0-9]{16,32})", path)
+        if match:
+            video = self._dashboard_videos.get(match.group(1))
+            if video is None:
+                raise ValueError("This selection expired. Submit the link or search again.")
+            try:
+                detail = await self.registry.get(video.site).get_video(video.url)
+                if not detail.qualities:
+                    raise ValueError("No downloadable quality was found for this video.")
+                self._dashboard_videos[match.group(1)] = detail
+                return {"type": "qualities", "token": match.group(1), "title": detail.title,
+                        "site": detail.site, "qualities": [{"index": i, "label": q.label,
+                        "size": q.file_size} for i, q in enumerate(detail.qualities[:8])]}
+            except Exception as exc:
+                log.exception("Dashboard video detail failed")
+                raise ValueError(f"Could not read video details: {type(exc).__name__}: {exc}") from exc
+        match = re.fullmatch(r"/api/quality/([a-f0-9]{16,32})/(\d+)", path)
+        if match:
+            token, raw_index = match.groups()
+            video = self._dashboard_videos.get(token)
+            if video is None:
+                raise ValueError("This selection expired. Submit the link or search again.")
+            index = int(raw_index)
+            if index >= len(video.qualities) or index >= 8:
+                raise ValueError("Invalid quality selection.")
+            if not self._has_delivery_destination():
+                raise ValueError("Configure the selected upload destination in Telegram /upload first.")
+            job, created = await self._enqueue_job(video, video.qualities[index], chat_id=self._dashboard_chat_id())
+            return {"type": "queued", "message": (f"Added as job #{job.id}." if created else
+                    f"Already {job.status} in the queue as job #{job.id}."), "job_id": job.id,
+                    "created": created}
         if body:
             raise ValueError("Request body is not supported")
         if path == "/api/control/pause":
@@ -202,6 +243,134 @@ class MediaBot:
         self._queue_wakeup.set()
         return {"message": f"Job #{job_id} added back to the queue."}
 
+    def _dashboard_chat_id(self) -> int | str:
+        configured = os.getenv("DASHBOARD_ANNOUNCE_CHAT_ID", "").strip()
+        if configured and configured.lstrip("-").isdigit():
+            return int(configured)
+        if self._owner_ids_ordered:
+            return self._owner_ids_ordered[0]
+        if self.upload_chat_id is not None:
+            return self.upload_chat_id
+        if self.filenext_chat_id is not None:
+            return self.filenext_chat_id
+        raise ValueError("Set OWNER_IDS or DASHBOARD_ANNOUNCE_CHAT_ID before submitting dashboard downloads.")
+
+    def _dashboard_video_result(self, video: Video) -> dict:
+        token = uuid.uuid4().hex
+        self._dashboard_videos[token] = video
+        return {"token": token, "site": video.site, "title": video.title,
+                "url": video.url, "thumbnail": video.thumbnail}
+
+    async def _dashboard_submit(self, text: str) -> dict:
+        """Dashboard counterpart of Telegram text input; results return as JSON."""
+        if text.startswith("/"):
+            parts = text.split(maxsplit=1)
+            command = parts[0].split("@", 1)[0].lower()
+            arg = parts[1].strip() if len(parts) == 2 else ""
+            if command == "/pause":
+                self._dashboard_paused = True
+                self._dashboard_activity = "Download queue paused from dashboard command."
+                return {"type": "message", "message": "Queue paused. The current transfer may finish; no new queued job will start."}
+            if command in {"/cancel", "/cancelall"}:
+                if not self.owner_ids or not any(str(value).lstrip("-").isdigit() for value in self._owner_ids_ordered):
+                    raise ValueError("/cancel is restricted to configured numeric OWNER_IDS.")
+                await asyncio.to_thread(self.job_store.set_automation_enabled, False)
+                if self._model_run_task and not self._model_run_task.done():
+                    self._model_run_task.cancel()
+                    await asyncio.gather(self._model_run_task, return_exceptions=True)
+                cancelled = await asyncio.to_thread(self.job_store.cancel_active_jobs)
+                active_ids = set(self._job_tasks)
+                for job_id, task in list(self._job_tasks.items()):
+                    if not task.done():
+                        self._dashboard_cancel_job_ids.add(job_id)
+                        task.cancel()
+                self._dashboard_paused = True
+                self._queue_wakeup.set()
+                self._dashboard_activity = "All active and queued jobs cancelled from dashboard."
+                return {"type": "message", "message": f"Global cancellation complete. Jobs cancelled: {cancelled}. Automatic scanning is OFF; completed history was kept."}
+            if command == "/resume":
+                self._dashboard_paused = False
+                self._queue_wakeup.set()
+                self._dashboard_activity = "Downloads resumed from dashboard command."
+                return {"type": "message", "message": "Queue resumed."}
+            if command == "/queue":
+                counts = self.job_store.counts()
+                return {"type": "message", "message": " · ".join(f"{k}: {v}" for k, v in counts.items()) or "Queue is empty."}
+            if command == "/auto":
+                if arg not in {"on", "off", "status", ""}:
+                    raise ValueError("Usage: /auto on, /auto off, or /auto status")
+                if arg in {"on", "off"}:
+                    await asyncio.to_thread(self.job_store.set_automation_enabled, arg == "on")
+                    if arg == "on": self._scanner_wakeup.set()
+                    enabled = arg == "on"
+                else:
+                    enabled = await asyncio.to_thread(self.job_store.automation_enabled)
+                return {"type": "message", "message": f"Automatic scanning: {'ON' if enabled else 'OFF'}"}
+            if command == "/watch":
+                if not arg:
+                    raise ValueError("Usage: /watch URL")
+                parsed = urlparse(arg); host = (parsed.hostname or "").lower()
+                site = "neporn" if host == "neporn.com" else "1porn" if host in {"1porn.tv", "www.1porn.tv"} else None
+                if site is None or parsed.scheme != "https":
+                    raise ValueError("Only HTTPS Neporn and 1PORN listing URLs can be watched.")
+                page = await self.registry.get(site).list_page(arg)
+                if not page.items: raise ValueError("No videos found on that page.")
+                owner_id = next((int(value) for value in self._owner_ids_ordered if str(value).lstrip("-").isdigit()), 0)
+                watch, created = await asyncio.to_thread(self.job_store.add_watch, site=site, url=arg, owner_id=owner_id)
+                self._scanner_wakeup.set()
+                return {"type": "message", "message": f"{'Saved' if created else 'Already watching'} page #{watch.id}."}
+            if command == "/unwatch":
+                if not arg.isdigit(): raise ValueError("Usage: /unwatch ID")
+                owner_id = next((int(value) for value in self._owner_ids_ordered if str(value).lstrip("-").isdigit()), 0)
+                removed = await asyncio.to_thread(self.job_store.remove_watch, int(arg), owner_id=owner_id)
+                return {"type": "message", "message": "Saved page removed." if removed else "Watch ID not found."}
+            if command in {"/help", "/commands", "/start"}:
+                return {"type": "message", "message": "Commands: /queue, /pause, /resume, /auto on|off|status, /watch URL, /unwatch ID. You can also submit a search phrase or supported video/listing URL."}
+            if command == "/sites":
+                return {"type": "message", "message": "Supported websites: Neporn, 1PORN."}
+            raise ValueError(f"Command {command} is not available from the dashboard. Use Telegram for interactive settings and model-run commands.")
+
+        match = URL_RE.search(text)
+        if match:
+            url = match.group(0).rstrip("),.]")
+            parsed = urlparse(url); host = (parsed.hostname or "").lower()
+            site = "neporn" if host == "neporn.com" else "1porn" if host in {"1porn.tv", "www.1porn.tv"} else None
+            if site is None or parsed.scheme != "https":
+                raise ValueError("This website is not supported. Use an HTTPS Neporn or 1PORN URL.")
+            path = parsed.path.lower()
+            is_video = "/video/" in path if site == "neporn" else "/videos/" in path
+            if is_video:
+                token = uuid.uuid4().hex
+                self._dashboard_videos[token] = Video(site, url, "Loading…", url)
+                return await self._dashboard_video_details(token)
+            page = await self.registry.get(site).list_page(url)
+            videos = [self._dashboard_video_result(item) for item in page.items[:50]]
+            return {"type": "results", "message": f"Found {len(page.items)} videos on this page.", "videos": videos}
+
+        sites = self.registry.list_sites()
+        pages = await asyncio.gather(*(self.registry.get(site).search(text) for site in sites), return_exceptions=True)
+        videos = []
+        errors = []
+        for site, page in zip(sites, pages):
+            if isinstance(page, Exception): errors.append(f"{site}: {type(page).__name__}: {page}")
+            else: videos.extend(page.items)
+        if not videos:
+            detail = " No results found." if not errors else " " + "; ".join(errors)
+            return {"type": "message", "message": "No search results." + detail}
+        return {"type": "results", "message": f"Found {len(videos)} result(s). Select a video to load qualities.",
+                "videos": [self._dashboard_video_result(video) for video in videos[:30]],
+                "errors": errors}
+
+    async def _dashboard_video_details(self, token: str) -> dict:
+        video = self._dashboard_videos[token]
+        detail = await self.registry.get(video.site).get_video(video.url)
+        if not detail.qualities:
+            raise ValueError("No downloadable quality was found for this video.")
+        self._dashboard_videos[token] = detail
+        return {"type": "qualities", "token": token, "title": detail.title, "site": detail.site,
+                "qualities": [{"index": i, "label": q.label, "size": q.file_size}
+                              for i, q in enumerate(detail.qualities[:8])]}
+
     async def _announce_dashboard_url(self, url: str) -> None:
         self._dashboard_current_url = url
         if url == self._dashboard_last_url:
@@ -228,8 +397,7 @@ class MediaBot:
                         text=f"🌐 **MISSAV DASHBOARD READY**\n\n{url}\n\nKeep this private link secure.",
                         disable_web_page_preview=True,
                     )
-                    self._dashboard_url_announced = True
-                    self._dashboard_last_url = url
+                    self._dashboard_url_announced = Trueself._dashboard_last_url = url
                     log.info("Public dashboard URL announced to Telegram chat %s", chat_id)
                     return
                 except Exception as exc:
@@ -627,9 +795,7 @@ class MediaBot:
                 "I’ll randomize the discovered model list, queue every video from one model, "
                 "wait for that model’s queued uploads to finish, then move to the next model.\n"
                 "Use /dlstop to stop after the current model."
-            )
-
-        @self.app.on_message(filters.private & filters.command("dlstop"))
+            )@self.app.on_message(filters.private & filters.command("dlstop"))
         async def random_model_stop_command(_client, message):
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
@@ -1028,8 +1194,7 @@ class MediaBot:
         async def site_preference_callback(_client, query):
             if not self._allowed(query.from_user.id):
                 return await query.answer("Access denied.", show_alert=True)
-            site = query.data.split(":", 1)[1]
-            if site not in {"both", "neporn", "1porn"}:
+            site = query.data.split(":", 1)[1]if site not in {"both", "neporn", "1porn"}:
                 return await query.answer("Invalid site.", show_alert=True)
             self._set_default_search_site(query.from_user.id, site)
             await query.answer("Default saved.")
@@ -1428,8 +1593,7 @@ class MediaBot:
             "total": 0,
             "completed": 0,
             "failed": 0,
-            "current": None,
-            "duplicates": 0,
+            "current": None,"duplicates": 0,
             "queue_errors": 0,
             "producer_done": False,
         }
@@ -1828,8 +1992,7 @@ class MediaBot:
         current_task = None
         self._prefetch_job_task = None
         try:
-            while True:
-                if self._dashboard_paused:
+            while True:if self._dashboard_paused:
                     self._queue_wakeup.clear()
                     try:
                         await asyncio.wait_for(self._queue_wakeup.wait(), timeout=3.0)
@@ -2228,8 +2391,7 @@ class MediaBot:
 
             async def upload_filenext() -> None:
                 if file_next_chat_id is None:
-                    raise RuntimeError("No chat is available for the FileNext share link. Set a FileNext link channel in /upload.")
-                await update_upload_status("FileNext", "⏳ Preparing resumable upload…", force=True)
+                    raise RuntimeError("No chat is available for the FileNext share link. Set a FileNext link channel in /upload.")await update_upload_status("FileNext", "⏳ Preparing resumable upload…", force=True)
 
                 filenext_started_at = time.monotonic()
 
@@ -2628,9 +2790,7 @@ class MediaBot:
                 identity = video.video_id or video.url
                 if identity not in seen:
                     seen.add(identity)
-                    videos.append(video)
-
-        # First walk the saved page's pagination to establish a baseline.
+                    videos.append(video)# First walk the saved page's pagination to establish a baseline.
         # This prevents enabling auto mode from downloading the entire old catalog.
         if not watch.baseline_complete:
             keys = [video.video_id or video.url for video in videos]
