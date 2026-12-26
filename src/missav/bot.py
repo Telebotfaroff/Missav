@@ -2639,9 +2639,20 @@ class MediaBot:
     async def run(self) -> None:
         started = False
         try:
-            await self.app.start()
+            start_timeout = max(15.0, float(os.getenv("TELEGRAM_START_TIMEOUT", "120")))
+            log.info("Starting Telegram bot connection (timeout: %.0fs)...", start_timeout)
+            try:
+                await asyncio.wait_for(self.app.start(), timeout=start_timeout)
+            except TimeoutError as exc:
+                raise RuntimeError(
+                    f"Telegram connection did not finish within {start_timeout:.0f}s. "
+                    "Check BOT_TOKEN, API_ID, API_HASH and Colab network access."
+                ) from exc
             started = True
+            log.info("Telegram bot connection established.")
+            log.info("Starting local dashboard and Cloudflare Quick Tunnel...")
             await self.dashboard_host.start()
+            log.info("Dashboard startup sequence finished.")
             try:
                 await self.app.set_bot_commands([
                     BotCommand("start", "Open the main menu"),
