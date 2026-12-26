@@ -272,6 +272,25 @@ class JobStore:
         assert job is not None
         return job
 
+    def requeue_paused(self, job_id: int) -> Job:
+        """Return a paused running job to the queue without consuming an attempt."""
+        with closing(self._connect()) as connection:
+            cursor = connection.execute(
+                """
+                UPDATE jobs
+                SET status='queued', attempts=MAX(0, attempts-1),
+                    last_error='Paused from dashboard', updated_at=?
+                WHERE id=? AND status='running'
+                """,
+                (_now(), job_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError(f"Job {job_id} is no longer running")
+            row = connection.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        job = self._to_job(row)
+        assert job is not None
+        return job
+
     def retry_failed(self, job_id: int) -> Job:
         with closing(self._connect()) as connection:
             cursor = connection.execute(
