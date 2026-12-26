@@ -17,7 +17,6 @@ from bs4 import BeautifulSoup, Tag
 from wzgram import Client, filters
 from wzgram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
 
-from missav.dashboard import DashboardHost
 from missav.core.dedupe import media_identity_key
 from missav.core.filenext import FileNextUploader
 from missav.core.http import HttpClient
@@ -26,6 +25,8 @@ from missav.core.model_discovery import extract_model_profiles
 from missav.core.models import SearchPage, Video, VideoQuality
 from missav.core.registry import SiteRegistry
 from missav.core.telegram_backup import TelegramBackupManager
+
+from missav.dashboard import DashboardHost
 from missav.sites.neporn.adapter import NepornAdapter
 from missav.sites.oneporn.adapter import OnePornAdapter
 
@@ -208,7 +209,7 @@ class MediaBot:
                         return None
                     try:
                         result = await _original(*args, **kwargs)
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         if type(exc).__name__ == "FloodWait":
                             self._record_telegram_flood_wait(exc, action=_name)
                             return None
@@ -302,7 +303,7 @@ class MediaBot:
 
     async def _send_telegram_status_message(self, *, chat_id: int | str, text: str):
         """Automatic scanner notices are available on the web dashboard instead."""
-        return None
+        return
 
     async def _edit_telegram_status(self, message, text: str, **kwargs):
         """Edit a status message through the shared Telegram guard."""
