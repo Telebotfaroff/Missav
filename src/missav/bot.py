@@ -2598,7 +2598,7 @@ class MediaBot:
             if not self._has_delivery_destination():
                 return await self._edit_model_status(status, "⚙️ Configure the selected upload destination in /upload first.")
             models = await self._discover_model_profiles(site)
-if not models:
+            if not models:
                 return await self._edit_model_status(status, 
                     f"❌ No model profiles were discovered from {self.registry.get(site).base_url}models/."
                 )
