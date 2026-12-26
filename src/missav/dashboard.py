@@ -36,7 +36,8 @@ _DASHBOARD_HTML = r"""<!doctype html>
 <aside class="sidebar">
  <div class="brand"><div class="brand-mark">M</div><div><strong>MISSAV</strong><small>OPS CONTROL</small></div></div>
  <div><d
-[... 2715 bytes omitted ...]
+[... 26 bytes omitted ...]
+..]
 div class="panel-head"><div><h2>Queue controls</h2><div class="panel-desc">Manage the shared Telegram and dashboard queue.</div></div><span class="section-tag">LIVE CONTROL</span></div>
    <div class="control-card"><div class="control-state"><div class="state-orb" id="state-orb">▶</div><div><strong id="control">Loading queue state…</strong><small id="control-sub">Global processing state</small></div></div><button class="btn" id="global-toggle" type="button" onclick="toggleGlobal()">Pause all</button></div>
    <div class="activity-label" style="margin-top:18px">CURRENT ACTIVITY</div><pre class="activity" id="activity">Waiting for activity…</pre>
@@ -314,5 +315,4 @@ class DashboardHost:
         if self.server:
             self.server.close()
             await self.server.wait_closed()
-            self.server = None
-[exit status 0]
+        self.server = None
