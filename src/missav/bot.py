@@ -693,6 +693,7 @@ class MediaBot:
                 f"⏳ Queued: {counts['queued']} · ⚙️ Running: {counts['running']}",
                 f"✅ Completed: {counts['completed']} · ❌ Failed: {counts['failed']}",
                 f"🚫 Cancelled: {counts['cancelled']}",
+                f"🤖 Worker: {'ONLINE' if self._queue_worker_task and not self._queue_worker_task.done() else 'OFFLINE'}",
                 "",
             ]
             for job in jobs:
@@ -1715,6 +1716,35 @@ class MediaBot:
         finally:
             download_ready.set()
 
+    async def _queue_worker_supervisor(self) -> None:
+        """Keep the download worker alive after unexpected exits or interruptions."""
+        retry_delay = 2
+        while not self._queue_worker_shutdown:
+            try:
+                await self._process_queue()
+                if self._queue_worker_shutdown:
+                    return
+                log.warning("Download queue worker exited; restarting it")
+            except asyncio.CancelledError:
+                if self._queue_worker_shutdown:
+                    raise
+                log.warning("Download queue worker was interrupted; restarting it")
+            except Exception:
+                log.exception("Download queue worker crashed; it will be restarted")
+
+            if self._queue_worker_shutdown:
+                return
+
+            try:
+                recovered = await asyncio.to_thread(self.job_store.recover_running)
+                if recovered:
+                    log.warning("Re-queued %s job(s) after worker interruption", recovered)
+            except Exception:
+                log.exception("Could not recover interrupted queue jobs")
+
+            await asyncio.sleep(retry_delay)
+            retry_delay = min(30, retry_delay * 2)
+
     async def _process_queue(self) -> None:
         current_task = None
         self._prefetch_job_task = None
@@ -1799,6 +1829,19 @@ class MediaBot:
                 self._cancel_current_job = False
                 self._queue_wakeup.set()
                 return
+            raise
+        except Exception:
+            children = [
+                task for task in (current_task, self._prefetch_job_task)
+                if task is not None
+            ]
+            self._prefetch_job_task = None
+            for task in children:
+                if not task.done():
+                    task.cancel()
+            if children:
+                await asyncio.gather(*children, return_exceptions=True)
+            self._active_job_id = None
             raise
     async def _edit_batch_status(self, batch: dict, *, active: bool = False) -> None:
         # Queue progress is consolidated into the single universal dashboard.
@@ -2615,8 +2658,8 @@ class MediaBot:
             if recovered:
                 log.info("Recovered %s interrupted queue job(s)", recovered)
             self._queue_worker_task = asyncio.create_task(
-                self._process_queue(),
-                name="missav-download-queue",
+                self._queue_worker_supervisor(),
+                name="missav-download-queue-supervisor",
             )
             self._scanner_task = asyncio.create_task(
                 self._auto_scanner_loop(),
