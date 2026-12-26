@@ -50,9 +50,9 @@ Dashboard environment variables:
 - `DASHBOARD_PORT` — local dashboard port (default: `8765`).
 - `DASHBOARD_TOKEN` — optional fixed access token; otherwise a random token is generated at startup.
 - `DASHBOARD_ANNOUNCE_CHAT_ID` — optional Telegram private chat ID to receive the URL; defaults to the configured owners.
-- `CLOUDFLARED_BIN` — optional explicit path to the `cloudflared` executable; otherwise it is resolved from `PATH`.
+- `CLOUDFLARED_BIN` — optional explicit path to the `cloudflared` executable.
 
-Install `cloudflared` on the runtime before starting the bot. If it is unavailable, the bot continues normally and the dashboard remains local-only. The tunnel process automatically retries after unexpected exits with a capped backoff.
+At startup the bot first checks `CLOUDFLARED_BIN` and `PATH`. On Linux, if neither provides the executable, it attempts to download the official Cloudflare release binary for the current CPU architecture into the system temporary directory. No extra environment variable is required for this. If automatic download is blocked or unsupported, the bot continues normally and the dashboard remains local-only; install cloudflared manually or set `CLOUDFLARED_BIN`. The tunnel process automatically retries after unexpected exits with a capped backoff.
 
 Routine transfer progress, completion/failure notices and automatic scanner notices
 are not sent to Telegram in this branch. Telegram remains the control interface for
