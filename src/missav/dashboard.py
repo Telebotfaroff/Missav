@@ -1,4 +1,4 @@
-"""In-process status dashboard exposed through a free localhost.run SSH tunnel."""
+"""In-process status dashboard exposed through a Cloudflare Quick Tunnel."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import shutil
 from urllib.parse import parse_qs, urlsplit
 
 log = logging.getLogger(__name__)
+_PUBLIC_URL_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com\b")
 
 _DASHBOARD_HTML = r"""<!doctype html>
 <html lang="en">
@@ -58,7 +59,7 @@ refresh();setInterval(refresh,3000);
 
 
 class DashboardHost:
-    """Serve a token-protected dashboard and optionally expose it via localhost.run."""
+    """Serve a token-protected dashboard and expose it through cloudflared."""
 
     def __init__(self, *, port: int, status_provider, on_public_url) -> None:
         self.port = port
@@ -68,88 +69,103 @@ class DashboardHost:
         self.server: asyncio.AbstractServer | None = None
         self.tunnel: asyncio.subprocess.Process | None = None
         self._tunnel_task: asyncio.Task | None = None
-        self._url_reported = False
-        self._named_tunnel = False
+        self._stopping = False
 
     async def start(self) -> None:
         try:
-            self.server = await asyncio.start_server(self._handle_client, "0.0.0.0", self.port)
+            self.server = await asyncio.start_server(
+                self._handle_client, "127.0.0.1", self.port
+            )
         except OSError:
-            log.exception("Could not bind dashboard server on port %s; bot will continue without dashboard", self.port)
-            return
-        log.info("Dashboard server listening on 0.0.0.0:%s", self.port)
-        ssh = os.getenv("LOCALHOST_RUN_SSH_BIN", "").strip() or shutil.which("ssh")
-        if not ssh:
-            log.warning("ssh executable not found; dashboard is local-only (install openssh-client)")
-            return
-        command = [
-            ssh,
-            "-T",
-            "-o", "BatchMode=yes",
-            "-o", "ExitOnForwardFailure=yes",
-            "-o", "StrictHostKeyChecking=accept-new",
-            "-o", "ServerAliveInterval=60",
-            "-o", "ServerAliveCountMax=3",
-            "-R", f"80:127.0.0.1:{self.port}",
-            "nokey@localhost.run",
-        ]
-        try:
-            self.tunnel = await asyncio.create_subprocess_exec(
-                *command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
+            log.exception(
+                "Could not bind dashboard server on 127.0.0.1:%s; bot will continue without dashboard",
+                self.port,
             )
-            self._tunnel_task = asyncio.create_task(
-                self._read_tunnel_output(),
-                name="missav-localhost-run-tunnel",
+            return
+
+        if self.server.sockets:
+            self.port = int(self.server.sockets[0].getsockname()[1])
+        log.info("Dashboard server listening on 127.0.0.1:%s", self.port)
+
+        binary = os.getenv("CLOUDFLARED_BIN", "").strip() or shutil.which("cloudflared")
+        if not binary:
+            log.warning(
+                "cloudflared executable not found; dashboard is local-only. "
+                "Install cloudflared or set CLOUDFLARED_BIN."
             )
-            log.info("localhost.run SSH tunnel started; waiting for public HTTPS URL")
-        except Exception:
-            log.exception("Could not start localhost.run SSH tunnel")
+            return
+        self._tunnel_task = asyncio.create_task(
+            self._run_tunnel(binary), name="missav-cloudflare-quick-tunnel"
+        )
 
     async def _announce_url(self, public_url: str) -> None:
-        if self._url_reported:
-            return
-        self._url_reported = True
         separator = "&" if "?" in public_url else "?"
         protected_url = f"{public_url}{separator}token={self.token}"
-        log.info("Public dashboard URL is ready")
         try:
             await self.on_public_url(protected_url)
         except Exception:
-            log.exception("Could not announce the public dashboard URL")
+            log.exception("Could not announce the Cloudflare dashboard URL")
 
-    async def _read_tunnel_output(self) -> None:
-        if self.tunnel is None or self.tunnel.stdout is None:
-            return
-        pattern = re.compile(r"https://[a-zA-Z0-9.-]+\.localhost\.run\b")
-        while True:
-            line = await self.tunnel.stdout.readline()
-            if not line:
-                break
-            message = line.decode("utf-8", "replace").strip()
-            if message:
-                log.info("localhost.run: %s", message[:700])
-            match = pattern.search(message)
-            if match:
-                await self._announce_url(match.group(0))
-        code = await self.tunnel.wait()
-        if code:
-            log.warning("localhost.run SSH tunnel exited with code %s", code)
-        elif not self._url_reported:
-            log.warning("localhost.run SSH tunnel stopped before a public URL was announced")
+    async def _run_tunnel(self, binary: str) -> None:
+        delay = 5
+        while not self._stopping:
+            try:
+                self.tunnel = await asyncio.create_subprocess_exec(
+                    binary, "tunnel", "--no-autoupdate", "--url",
+                    f"http://127.0.0.1:{self.port}",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                )
+                log.info("Cloudflare Quick Tunnel process started")
+                if self.tunnel.stdout is not None:
+                    while not self._stopping:
+                        line = await self.tunnel.stdout.readline()
+                        if not line:
+                            break
+                        message = line.decode("utf-8", "replace").strip()
+                        if message:
+                            log.info("cloudflared: %s", message[:700])
+                        match = _PUBLIC_URL_RE.search(message)
+                        if match:
+                            await self._announce_url(match.group(0))
+                            delay = 5
+                code = await self.tunnel.wait()
+                self.tunnel = None
+                if not self._stopping:
+                    log.warning("Cloudflare Quick Tunnel exited with code %s", code)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self.tunnel = None
+                log.exception("Could not run Cloudflare Quick Tunnel")
 
-    async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            if not self._stopping:
+                log.info("Retrying Cloudflare Quick Tunnel in %s seconds", delay)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 60)
+
+    async def _handle_client(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
         try:
             request = await asyncio.wait_for(reader.readline(), timeout=5)
-            if not request:
+            if not request or len(request) > 8192:
                 return
             parts = request.decode("latin-1", "replace").strip().split()
             if len(parts) < 2:
                 return
             method, target = parts[0], parts[1]
-            while await reader.readline() not in (b"\r\n", b"\n", b""):
-                pass
+
+            header_bytes = 0
+            while True:
+                line = await asyncio.wait_for(reader.readline(), timeout=5)
+                header_bytes += len(line)
+                if header_bytes > 32768:
+                    await self._respond(writer, 431, "text/plain", b"Headers too large")
+                    return
+                if line in (b"\r\n", b"\n", b""):
+                    break
+
             parsed = urlsplit(target)
             params = parse_qs(parsed.query)
             supplied = (params.get("token") or [""])[0]
@@ -158,12 +174,19 @@ class DashboardHost:
             elif not hmac.compare_digest(supplied, self.token):
                 await self._respond(writer, 401, "text/plain", b"Unauthorized")
             elif parsed.path == "/":
-                await self._respond(writer, 200, "text/html; charset=utf-8", _DASHBOARD_HTML.encode())
+                await self._respond(
+                    writer, 200, "text/html; charset=utf-8", _DASHBOARD_HTML.encode()
+                )
             elif parsed.path == "/api/status":
                 payload = await asyncio.to_thread(self.status_provider)
-                await self._respond(writer, 200, "application/json; charset=utf-8", json.dumps(payload).encode())
+                await self._respond(
+                    writer, 200, "application/json; charset=utf-8",
+                    json.dumps(payload).encode(),
+                )
             else:
                 await self._respond(writer, 404, "text/plain", b"Not found")
+        except (asyncio.TimeoutError, asyncio.LimitOverrunError):
+            log.debug("Dashboard request timed out or exceeded limits")
         except Exception:
             log.debug("Dashboard request failed", exc_info=True)
         finally:
@@ -174,19 +197,30 @@ class DashboardHost:
                 pass
 
     @staticmethod
-    async def _respond(writer: asyncio.StreamWriter, status: int, content_type: str, body: bytes) -> None:
-        labels = {200: "OK", 401: "Unauthorized", 404: "Not Found", 405: "Method Not Allowed"}
+    async def _respond(
+        writer: asyncio.StreamWriter, status: int, content_type: str, body: bytes
+    ) -> None:
+        labels = {
+            200: "OK", 401: "Unauthorized", 404: "Not Found",
+            405: "Method Not Allowed", 431: "Request Header Fields Too Large",
+        }
         headers = (
             f"HTTP/1.1 {status} {labels.get(status, 'Error')}\r\n"
             f"Content-Type: {content_type}\r\n"
             f"Content-Length: {len(body)}\r\n"
             "Cache-Control: no-store\r\n"
+            "X-Content-Type-Options: nosniff\r\n"
+            "Referrer-Policy: no-referrer\r\n"
             "Connection: close\r\n\r\n"
         )
         writer.write(headers.encode("ascii") + body)
         await writer.drain()
 
     async def stop(self) -> None:
+        self._stopping = True
+        if self._tunnel_task and not self._tunnel_task.done():
+            self._tunnel_task.cancel()
+            await asyncio.gather(self._tunnel_task, return_exceptions=True)
         if self.tunnel and self.tunnel.returncode is None:
             self.tunnel.terminate()
             try:
@@ -194,9 +228,7 @@ class DashboardHost:
             except TimeoutError:
                 self.tunnel.kill()
                 await self.tunnel.wait()
-        if self._tunnel_task and not self._tunnel_task.done():
-            self._tunnel_task.cancel()
-            await asyncio.gather(self._tunnel_task, return_exceptions=True)
+        self.tunnel = None
         if self.server:
             self.server.close()
             await self.server.wait_closed()
