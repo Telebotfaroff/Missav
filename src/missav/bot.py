@@ -798,7 +798,7 @@ class MediaBot:
             if not self.owner_ids or message.from_user.id not in self.owner_ids:
                 return await message.reply_text("⛔ /cancel is restricted to configured bot owners. Set OWNER_IDS first.")
             self._pending_filenext_key.discard(message.from_user.id)
-self._pending_filenext_channel.discard(message.from_user.id)
+            self._pending_filenext_channel.discard(message.from_user.id)
             self._pending_upload_channel.discard(message.from_user.id)
 
             # Stop producers first so they cannot enqueue more jobs during cancellation.
