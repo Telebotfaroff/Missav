@@ -1598,7 +1598,7 @@ class MediaBot:
             try:
                 async with semaphore:
                     detail = await self.registry.get(video.site).get_video(video.url)
-if not detail.qualities:
+                    if not detail.qualities:
                     async with counter_lock:
                         batch["queue_errors"] += 1
                     return
