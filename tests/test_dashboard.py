@@ -70,8 +70,8 @@ async def test_dashboard_post_action_requires_token_and_calls_provider(monkeypat
         assert host.server is not None
         reader, writer = await asyncio.open_connection("127.0.0.1", host.port)
         writer.write(
-            b"POST /api/control/pause HTTP/1.1\\r\\n"
-            b"Host: localhost\\r\\nContent-Length: 0\\r\\n\\r\\n"
+            b"POST /api/control/pause HTTP/1.1\r\n"
+            b"Host: localhost\r\nContent-Length: 0\r\n\r\n"
         )
         await writer.drain()
         response = await reader.read()
@@ -82,8 +82,8 @@ async def test_dashboard_post_action_requires_token_and_calls_provider(monkeypat
 
         reader, writer = await asyncio.open_connection("127.0.0.1", host.port)
         writer.write(
-            b"POST /api/control/pause?token=test-secret HTTP/1.1\\r\\n"
-            b"Host: localhost\\r\\nContent-Length: 0\\r\\n\\r\\n"
+            b"POST /api/control/pause?token=test-secret HTTP/1.1\r\n"
+            b"Host: localhost\r\nContent-Length: 0\r\n\r\n"
         )
         await writer.drain()
         response = await reader.read()
