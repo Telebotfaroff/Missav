@@ -198,7 +198,7 @@ class MediaBot:
                     f"Already {job.status} in the queue as job #{job.id}."), "job_id": job.id,
                     "created": created}
         if body:
-raise ValueError("Request body is not supported")
+            raise ValueError("Request body is not supported")
         if path == "/api/control/pause":
             self._dashboard_paused = True
             tasks = []
