@@ -60,7 +60,7 @@ async def test_dashboard_post_action_requires_token_and_calls_provider(monkeypat
 
     host = DashboardHost(
         port=0,
-        status_provider=lambda: {},
+        status_provider=dict,
         on_public_url=lambda _url: None,
         action_provider=action_provider,
     )
