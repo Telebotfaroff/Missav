@@ -12,10 +12,14 @@ from missav.bot import MediaBot
 
 def main() -> None:
     load_dotenv()
+    # Colab/Jupyter may install root handlers before this module starts.
+    # force=True ensures application startup logs are always visible in Cell 4.
     logging.basicConfig(
         level=os.getenv("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        force=True,
     )
+    logging.getLogger(__name__).info("MISSAV process starting; validating configuration...")
     token = os.getenv("BOT_TOKEN", "").strip()
     api_id = os.getenv("API_ID", "").strip()
     api_hash = os.getenv("API_HASH", "").strip()
