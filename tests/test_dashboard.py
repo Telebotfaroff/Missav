@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from missav.dashboard import DashboardHost, _PUBLIC_URL_RE
+from missav.dashboard import _PUBLIC_URL_RE, DashboardHost
 
 
 @pytest.mark.asyncio
