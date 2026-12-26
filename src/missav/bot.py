@@ -2798,7 +2798,7 @@ class MediaBot:
             return 0, 0, 0, cursor, baseline_ready
 
         added = duplicates = errors = 0
-for card in videos:
+        for card in videos:
             identity = card.video_id or card.url
             try:
                 already_seen = await asyncio.to_thread(
