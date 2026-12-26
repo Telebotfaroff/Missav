@@ -198,7 +198,7 @@ class MediaBot:
                     f"Already {job.status} in the queue as job #{job.id}."), "job_id": job.id,
                     "created": created}
         if body:
-            raise ValueError("Request body is not supported")
+raise ValueError("Request body is not supported")
         if path == "/api/control/pause":
             self._dashboard_paused = True
             tasks = []
@@ -249,11 +249,7 @@ class MediaBot:
             return int(configured)
         if self._owner_ids_ordered:
             return self._owner_ids_ordered[0]
-        if self.upload_chat_id is not None:
-            return self.upload_chat_id
-        if self.filenext_chat_id is not None:
-            return self.filenext_chat_id
-        raise ValueError("Set OWNER_IDS or DASHBOARD_ANNOUNCE_CHAT_ID before submitting dashboard downloads.")
+        return self.upload_chat_id or self.filenext_chat_id or 0
 
     def _dashboard_video_result(self, video: Video) -> dict:
         token = uuid.uuid4().hex
@@ -267,27 +263,14 @@ class MediaBot:
             parts = text.split(maxsplit=1)
             command = parts[0].split("@", 1)[0].lower()
             arg = parts[1].strip() if len(parts) == 2 else ""
-            if command == "/pause":
+            if command in {"/pause", "/cancelall"}:
                 self._dashboard_paused = True
-                self._dashboard_activity = "Download queue paused from dashboard command."
-                return {"type": "message", "message": "Queue paused. The current transfer may finish; no new queued job will start."}
-            if command in {"/cancel", "/cancelall"}:
-                if not self.owner_ids or not any(str(value).lstrip("-").isdigit() for value in self._owner_ids_ordered):
-                    raise ValueError("/cancel is restricted to configured numeric OWNER_IDS.")
-                await asyncio.to_thread(self.job_store.set_automation_enabled, False)
-                if self._model_run_task and not self._model_run_task.done():
-                    self._model_run_task.cancel()
-                    await asyncio.gather(self._model_run_task, return_exceptions=True)
-                cancelled = await asyncio.to_thread(self.job_store.cancel_active_jobs)
-                active_ids = set(self._job_tasks)
                 for job_id, task in list(self._job_tasks.items()):
                     if not task.done():
-                        self._dashboard_cancel_job_ids.add(job_id)
+                        self._dashboard_pause_job_ids.add(job_id)
                         task.cancel()
-                self._dashboard_paused = True
-                self._queue_wakeup.set()
-                self._dashboard_activity = "All active and queued jobs cancelled from dashboard."
-                return {"type": "message", "message": f"Global cancellation complete. Jobs cancelled: {cancelled}. Automatic scanning is OFF; completed history was kept."}
+                self._dashboard_activity = "Downloads paused from dashboard command."
+                return {"type": "message", "message": "Queue paused. The active transfer will stop safely."}
             if command == "/dlstop":
                 if not self._model_run_task or self._model_run_task.done():
                     return {"type": "message", "message": "No random-model run is active."}
@@ -320,14 +303,12 @@ class MediaBot:
                     raise ValueError("Only HTTPS Neporn and 1PORN listing URLs can be watched.")
                 page = await self.registry.get(site).list_page(arg)
                 if not page.items: raise ValueError("No videos found on that page.")
-                owner_id = next((int(value) for value in self._owner_ids_ordered if str(value).lstrip("-").isdigit()), 0)
-                watch, created = await asyncio.to_thread(self.job_store.add_watch, site=site, url=arg, owner_id=owner_id)
+                watch, created = await asyncio.to_thread(self.job_store.add_watch, site=site, url=arg, owner_id=int(self._dashboard_chat_id()))
                 self._scanner_wakeup.set()
                 return {"type": "message", "message": f"{'Saved' if created else 'Already watching'} page #{watch.id}."}
             if command == "/unwatch":
                 if not arg.isdigit(): raise ValueError("Usage: /unwatch ID")
-                owner_id = next((int(value) for value in self._owner_ids_ordered if str(value).lstrip("-").isdigit()), 0)
-                removed = await asyncio.to_thread(self.job_store.remove_watch, int(arg), owner_id=owner_id)
+                removed = await asyncio.to_thread(self.job_store.remove_watch, int(arg), owner_id=int(self._dashboard_chat_id()))
                 return {"type": "message", "message": "Saved page removed." if removed else "Watch ID not found."}
             if command in {"/help", "/commands", "/start"}:
                 return {"type": "message", "message": "Commands: /queue, /pause, /resume, /auto on|off|status, /watch URL, /unwatch ID. You can also submit a search phrase or supported video/listing URL."}
@@ -397,7 +378,8 @@ class MediaBot:
         for chat_id in candidates:
             for attempt in range(1, 4):
                 try:
-                    await self.app.send_message(chat_id=chat_id,
+                    await self.app.send_message(
+                        chat_id=chat_id,
                         text=f"🌐 **MISSAV DASHBOARD READY**\n\n{url}\n\nKeep this private link secure.",
                         disable_web_page_preview=True,
                     )
@@ -416,7 +398,7 @@ class MediaBot:
         raise RuntimeError(
             f"Public dashboard URL was generated, but Telegram delivery failed for {len(candidates)} configured recipient(s). "
             "Make sure the recipient has opened the bot and pressed /start."
-        ) from last_error
+) from last_error
 
     def _install_telegram_notification_guard(self) -> None:
         """Serialize all bot-generated text sends/edits and enforce a global cooldown."""
@@ -616,7 +598,7 @@ class MediaBot:
         self._save_global_delivery_settings()
 
     def _set_filenext_chat_id(self, chat_id: int | str | None) -> None:
-        self.filenext_chat_id = chat_id
+self.filenext_chat_id = chat_id
         self._save_global_delivery_settings()
 
     def _set_filenext_api_key(self, api_key: str | None) -> None:
@@ -796,7 +778,8 @@ class MediaBot:
             )
             self._model_run_task.add_done_callback(self._consume_model_task_result)
             await message.reply_text(
-                f"🎲 **{site.upper()} random-model run started**\n""I’ll randomize the discovered model list, queue every video from one model, "
+                f"🎲 **{site.upper()} random-model run started**\n"
+                "I’ll randomize the discovered model list, queue every video from one model, "
                 "wait for that model’s queued uploads to finish, then move to the next model.\n"
                 "Use /dlstop to stop after the current model."
             )
@@ -815,7 +798,7 @@ class MediaBot:
             if not self.owner_ids or message.from_user.id not in self.owner_ids:
                 return await message.reply_text("⛔ /cancel is restricted to configured bot owners. Set OWNER_IDS first.")
             self._pending_filenext_key.discard(message.from_user.id)
-            self._pending_filenext_channel.discard(message.from_user.id)
+self._pending_filenext_channel.discard(message.from_user.id)
             self._pending_upload_channel.discard(message.from_user.id)
 
             # Stop producers first so they cannot enqueue more jobs during cancellation.
@@ -1015,7 +998,7 @@ class MediaBot:
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
             parts = (message.text or "").split(maxsplit=1)
-            if len(parts) != 2:
+if len(parts) != 2:
                 return await message.reply_text(
                     "Usage: /watch followed by a supported source listing URL"
                 )
@@ -1194,7 +1177,9 @@ class MediaBot:
                 f"⚙️ **Default search site**\nCurrent: **{self._site_label(current)}**\n\n"
                 "Choose which website(s) plain-text searches should use by default:",
                 reply_markup=InlineKeyboardMarkup(buttons),
-            )@self.app.on_callback_query(filters.regex(r"^sitepref:"))
+            )
+
+        @self.app.on_callback_query(filters.regex(r"^sitepref:"))
         async def site_preference_callback(_client, query):
             if not self._allowed(query.from_user.id):
                 return await query.answer("Access denied.", show_alert=True)
@@ -1213,7 +1198,7 @@ class MediaBot:
         async def sites_callback(_client, query):
             if not self._allowed(query.from_user.id):
                 return await query.answer("Access denied.", show_alert=True)
-            await query.answer()
+await query.answer()
             await query.message.edit_text("🌐 **Enabled websites**\n\n• Neporn\n• 1PORN\n")
 
         @self.app.on_callback_query(filters.regex(r"^help:downloads$"))
@@ -1413,7 +1398,7 @@ class MediaBot:
             if not page:
                 return await query.message.reply_text("This batch expired. Send the page URL again.")
             labels = self._batch_qualities.get(token, ())
-            preferred = labels[int(choice)] if choice != "best" and choice.isdigit() and int(choice) < len(labels) else None
+preferred = labels[int(choice)] if choice != "best" and choice.isdigit() and int(choice) < len(labels) else None
             await self._run_batch(query.message, page, preferred, self._batch_limits.get(token))
 
     async def _handle_search(self, message, query: str) -> None:
@@ -1593,7 +1578,8 @@ class MediaBot:
 
         status = await self._ensure_queue_dashboard(message.chat.id)
         batch_id = uuid.uuid4().hex
-        batch = {"status": status,
+        batch = {
+            "status": status,
             "total": 0,
             "completed": 0,
             "failed": 0,
@@ -1612,7 +1598,7 @@ class MediaBot:
             try:
                 async with semaphore:
                     detail = await self.registry.get(video.site).get_video(video.url)
-                if not detail.qualities:
+if not detail.qualities:
                     async with counter_lock:
                         batch["queue_errors"] += 1
                     return
@@ -1812,7 +1798,7 @@ class MediaBot:
                 return await message.reply_text("⚠️ The bot needs channel administrator status and permission to post.")
             resolved_id = int(chat.id)
             self._set_filenext_chat_id(resolved_id)
-            self._pending_filenext_channel.discard(user_id)
+self._pending_filenext_channel.discard(user_id)
             title = getattr(chat, "title", None) or getattr(chat, "username", None) or str(resolved_id)
             await message.reply_text(f"✅ **FileNext link channel saved**\n\n📣 {title}\n🆔 {resolved_id}")
             await self._show_upload_settings(message)
@@ -1991,7 +1977,9 @@ class MediaBot:
                     await self._edit_batch_status(batch)
         finally:
             self._job_tasks.pop(job.id, None)
-            download_ready.set()async def _process_queue(self) -> None:
+            download_ready.set()
+
+    async def _process_queue(self) -> None:
         current_task = None
         self._prefetch_job_task = None
         try:
@@ -2010,7 +1998,7 @@ class MediaBot:
                         self._queue_wakeup.clear()
                         try:
                             await asyncio.wait_for(self._queue_wakeup.wait(), timeout=3.0)
-                        except TimeoutError:
+except TimeoutError:
                             pass
                         continue
                     gate = asyncio.Event()
@@ -2210,7 +2198,7 @@ class MediaBot:
                     )
                 return
             return  # Routine transfer progress is web-dashboard-only.
-            elapsed = time.monotonic() - last_edit
+elapsed = time.monotonic() - last_edit
             if elapsed < 30.0 and not force:
                 return
             if elapsed < 30.0 and force:
@@ -2390,7 +2378,8 @@ class MediaBot:
                     progress=upload_progress,
                     progress_args=(status,),
                 )
-                outcomes.append("Telegram")await update_upload_status("Telegram", "✅ Upload complete")
+                outcomes.append("Telegram")
+                await update_upload_status("Telegram", "✅ Upload complete")
 
             async def upload_filenext() -> None:
                 if file_next_chat_id is None:
@@ -2409,7 +2398,7 @@ class MediaBot:
                     target,
                     name=f"{safe_name}.mp4",
                     on_progress=file_next_progress,
-                )
+)
                 share_url = result["share_url"]
                 outcomes.append("FileNext")
                 await update_upload_status("FileNext", "📨 Upload complete · posting link…", force=True)
@@ -2609,7 +2598,7 @@ class MediaBot:
             if not self._has_delivery_destination():
                 return await self._edit_model_status(status, "⚙️ Configure the selected upload destination in /upload first.")
             models = await self._discover_model_profiles(site)
-            if not models:
+if not models:
                 return await self._edit_model_status(status, 
                     f"❌ No model profiles were discovered from {self.registry.get(site).base_url}models/."
                 )
@@ -2789,7 +2778,8 @@ class MediaBot:
 
         videos = []
         seen = set()
-        for page in pages:for video in page.items:
+        for page in pages:
+            for video in page.items:
                 identity = video.video_id or video.url
                 if identity not in seen:
                     seen.add(identity)
@@ -2808,7 +2798,7 @@ class MediaBot:
             return 0, 0, 0, cursor, baseline_ready
 
         added = duplicates = errors = 0
-        for card in videos:
+for card in videos:
             identity = card.video_id or card.url
             try:
                 already_seen = await asyncio.to_thread(
@@ -2956,3 +2946,8 @@ class MediaBot:
                 except asyncio.CancelledError:
                     pass
             if started and self.backup_manager is not None:
+                await self.backup_manager.backup_now()
+            await self.dashboard_host.stop()
+            if started:
+                await self.app.stop()
+            await self.http.aclose()
