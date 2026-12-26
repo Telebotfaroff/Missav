@@ -72,7 +72,6 @@ class MediaBot:
         self._telegram_notification_last = 0.0
         self._telegram_notification_blocked_until = 0.0
         self._queue_dashboards: dict[str, dict] = {}
-        self._queue_dashboard_task: asyncio.Task | None = None
         self._queue_wakeup = asyncio.Event()
         self._queue_claim_lock = asyncio.Lock()
         self._batch_runs: dict[str, dict] = {}
@@ -119,28 +118,17 @@ class MediaBot:
         self._register_handlers()
 
     def _install_telegram_notification_guard(self) -> None:
-        """Serialize all bot-generated text sends/edits and enforce a global cooldown."""
+        """Serialize text API calls without imposing a delivery-wide cooldown."""
         for method_name in ("send_message", "send_photo", "edit_message_text", "edit_message_caption"):
             original = getattr(self.app, method_name)
 
             async def guarded(*args, _original=original, _name=method_name, **kwargs):
                 async with self._telegram_notification_lock:
-                    now = time.monotonic()
-                    if now < self._telegram_notification_blocked_until:
-                        log.debug("Skipping Telegram %s during global notification cooldown", _name)
-                        return None
-                    delay = max(4.0, float(os.getenv("TELEGRAM_NOTIFICATION_DELAY", "4")))
-                    elapsed = now - self._telegram_notification_last
-                    if elapsed < delay:
-                        await asyncio.sleep(delay - elapsed)
-                    if time.monotonic() < self._telegram_notification_blocked_until:
-                        return None
                     try:
                         result = await _original(*args, **kwargs)
                     except Exception as exc:  # noqa: BLE001
                         if type(exc).__name__ == "FloodWait":
                             self._record_telegram_flood_wait(exc, action=_name)
-                            return None
                         raise
                     self._telegram_notification_last = time.monotonic()
                     return result
@@ -315,8 +303,8 @@ class MediaBot:
         return await self.app.send_message(chat_id=chat_id, text=text)
 
     async def _edit_telegram_status(self, message, text: str, **kwargs):
-        """Edit a status message through the shared Telegram guard."""
-        if message is None:
+        """Edit an automatic status message only when notifications are enabled."""
+        if message is None or not self.progress_notifications:
             return None
         return await message.edit_text(text, **kwargs)
 
@@ -1889,9 +1877,13 @@ class MediaBot:
         target = self.download_dir / f"{safe_name}_{uuid.uuid4().hex[:6]}.mp4"
         thumbnail_path = target.with_suffix(".thumb.jpg")
         filenext_thumbnail_path = target.with_suffix(".filenext-thumb.jpg")
-        status = await message.reply_text(
-            f"📥 DOWNLOAD QUEUED\n{video.title}\n🌐 {video.site.upper()} · {quality.label}"
-        ) if reply else message
+        status = (
+            await message.reply_text(
+                f"📥 DOWNLOAD QUEUED\n{video.title}\n🌐 {video.site.upper()} · {quality.label}"
+            )
+            if reply and self.progress_notifications
+            else message
+        )
         last_edit = 0.0
 
         def progress_bar(percent: float, width: int = 12) -> str:
@@ -2624,16 +2616,14 @@ class MediaBot:
                 self._process_queue(),
                 name="missav-download-queue",
             )
-            self._queue_dashboard_task = asyncio.create_task(
-                self._queue_dashboard_loop(),
-                name="missav-queue-dashboard",
-            )
             self._scanner_task = asyncio.create_task(
                 self._auto_scanner_loop(),
                 name="missav-auto-scanner",
             )
             if self.backup_manager is not None:
-                await self.backup_manager.backup_now()
+                # Seed Telegram storage only when startup did not restore an existing snapshot.
+                if not restored:
+                    await self.backup_manager.backup_now()
                 self._backup_task = asyncio.create_task(
                     self.backup_manager.run(),
                     name="missav-telegram-backup",
@@ -2652,12 +2642,6 @@ class MediaBot:
                 self._scanner_task.cancel()
                 try:
                     await self._scanner_task
-                except asyncio.CancelledError:
-                    pass
-            if self._queue_dashboard_task:
-                self._queue_dashboard_task.cancel()
-                try:
-                    await self._queue_dashboard_task
                 except asyncio.CancelledError:
                     pass
             if self._queue_worker_task:
