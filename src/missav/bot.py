@@ -49,6 +49,7 @@ class MediaBot:
         self.registry.register(NepornAdapter(self.http))
         self.registry.register(OnePornAdapter(self.http))
         self._bot_token = bot_token
+        self._bot_user_id: int | None = None
         self._api_id = api_id
         self._api_hash = api_hash
         self._telegram_upload_lock = asyncio.Lock()
@@ -157,6 +158,13 @@ class MediaBot:
                 "Random-model background task ended unexpectedly",
                 exc_info=(type(exc), exc, exc.__traceback__),
             )
+
+    async def _get_bot_user_id(self) -> int:
+        """Resolve the bot identity once and reuse it for channel permission checks."""
+        if self._bot_user_id is None:
+            me = await self.app.get_me()
+            self._bot_user_id = int(me.id)
+        return self._bot_user_id
 
     def _allowed(self, user_id: int) -> bool:
         return not self.owner_ids or user_id in self.owner_ids
@@ -289,12 +297,6 @@ class MediaBot:
                     self._record_telegram_flood_wait(exc, action="queue dashboard edit")
                 else:
                     log.debug("Queue dashboard edit skipped: %s", exc)
-
-    async def _queue_dashboard_loop(self) -> None:
-        while True:
-            await asyncio.sleep(30)
-            for state in tuple(self._queue_dashboards.values()):
-                await self._update_queue_dashboard(state["chat_id"])
 
     async def _send_telegram_status_message(self, *, chat_id: int | str, text: str):
         """Send a status message only when automatic notifications are enabled."""
@@ -1529,8 +1531,8 @@ class MediaBot:
             chat_id = int(value) if value.lstrip("-").isdigit() else value
         try:
             chat = await self.app.get_chat(chat_id)
-            me = await self.app.get_me()
-            member = await self.app.get_chat_member(chat.id, me.id)
+            bot_user_id = await self._get_bot_user_id()
+            member = await self.app.get_chat_member(chat.id, bot_user_id)
             status = str(getattr(member, "status", "")).lower()
             privileges = getattr(member, "privileges", None)
             can_post = getattr(member, "can_post_messages", None)
@@ -1564,8 +1566,8 @@ class MediaBot:
             chat_id = int(value) if value.lstrip("-").isdigit() else value
         try:
             chat = await self.app.get_chat(chat_id)
-            me = await self.app.get_me()
-            member = await self.app.get_chat_member(chat.id, me.id)
+            bot_user_id = await self._get_bot_user_id()
+            member = await self.app.get_chat_member(chat.id, bot_user_id)
             status = str(getattr(member, "status", "")).lower()
             privileges = getattr(member, "privileges", None)
             can_post = getattr(member, "can_post_messages", None)
