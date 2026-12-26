@@ -185,7 +185,7 @@ class DashboardHost:
                 )
             else:
                 await self._respond(writer, 404, "text/plain", b"Not found")
-        except (asyncio.TimeoutError, asyncio.LimitOverrunError):
+        except (TimeoutError, asyncio.LimitOverrunError):
             log.debug("Dashboard request timed out or exceeded limits")
         except Exception:
             log.debug("Dashboard request failed", exc_info=True)
@@ -193,8 +193,8 @@ class DashboardHost:
             writer.close()
             try:
                 await writer.wait_closed()
-            except Exception:
-                pass
+            except OSError:
+                log.debug("Dashboard client disconnected while closing its response")
 
     @staticmethod
     async def _respond(
