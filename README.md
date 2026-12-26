@@ -43,16 +43,16 @@ Python process as the Telegram bot. No separate frontend or backend deployment i
 required. It shows queue counts, recent jobs and the latest transfer activity, with
 automatic refresh every three seconds.
 
-The bot opens a free reverse SSH tunnel through localhost.run and announces its generated HTTPS URL after the tunnel starts. No account or payment setup is required for the temporary free domain. Free domains can rotate periodically and share bandwidth. The URL includes a private dashboard access token; keep it secret.
+The bot starts `cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8765` and announces the generated HTTPS `trycloudflare.com` URL to Telegram. Quick Tunnels require no Cloudflare account, domain, login or tunnel token. The URL changes whenever a new tunnel is created and works only while the bot and `cloudflared` are running. Quick Tunnels are intended for development/testing and have no uptime guarantee. The dashboard remains protected by its random access token; keep the Telegram link private.
 
 Dashboard environment variables:
 
 - `DASHBOARD_PORT` — local dashboard port (default: `8765`).
 - `DASHBOARD_TOKEN` — optional fixed access token; otherwise a random token is generated at startup.
-- `DASHBOARD_ANNOUNCE_CHAT_ID` — optional Telegram private chat ID to receive the one-time link; defaults to the first `OWNER_IDS` value.
-- `LOCALHOST_RUN_SSH_BIN` — optional path to the `ssh` executable; otherwise it is resolved from `PATH`.
+- `DASHBOARD_ANNOUNCE_CHAT_ID` — optional Telegram private chat ID to receive the URL; defaults to the configured owners.
+- `CLOUDFLARED_BIN` — optional explicit path to the `cloudflared` executable; otherwise it is resolved from `PATH`.
 
-Install `openssh-client` on the runtime before starting the bot. If SSH is unavailable, the bot continues normally and the dashboard remains local-only. The public URL works only while the Colab runtime and SSH tunnel are running.
+Install `cloudflared` on the runtime before starting the bot. If it is unavailable, the bot continues normally and the dashboard remains local-only. The tunnel process automatically retries after unexpected exits with a capped backoff.
 
 Routine transfer progress, completion/failure notices and automatic scanner notices
 are not sent to Telegram in this branch. Telegram remains the control interface for
