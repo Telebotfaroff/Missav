@@ -998,7 +998,7 @@ class MediaBot:
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
             parts = (message.text or "").split(maxsplit=1)
-if len(parts) != 2:
+            if len(parts) != 2:
                 return await message.reply_text(
                     "Usage: /watch followed by a supported source listing URL"
                 )
