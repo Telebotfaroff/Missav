@@ -571,8 +571,8 @@ class MediaBot:
             self._dashboard_paused = True
             self._dashboard_activity = "Download queue paused from Telegram."
             await message.reply_text(
-                "⏸ **Download queue paused.**\\n"
-                "The current transfer may finish, but no new queued job will start.\\n"
+                "⏸ **Download queue paused.**\n"
+                "The current transfer may finish, but no new queued job will start.\n"
                 "Use /resume when you are ready."
             )
 
