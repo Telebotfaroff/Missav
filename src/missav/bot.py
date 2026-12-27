@@ -141,6 +141,19 @@ class MediaBot:
     def _dashboard_status_snapshot(self) -> dict:
         counts = self.job_store.counts()
         jobs = self.job_store.list_jobs(limit=50)
+        try:
+            disk = shutil.disk_usage(self.download_dir)
+            disk_info = {"total": disk.total, "used": disk.used, "free": disk.free}
+        except OSError:
+            disk_info = {"total": 0, "used": 0, "free": 0}
+        memory_info = {}
+        try:
+            for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
+                if line.startswith(("VmRSS:", "VmHWM:")):
+                    key, value = line.split(":", 1)
+                    memory_info[key] = value.strip()
+        except OSError:
+            pass
         return {
             "counts": {
                 "Queued": counts.get("queued", 0),
@@ -152,12 +165,111 @@ class MediaBot:
             "activity": self._dashboard_activity,
             "paused": self._dashboard_paused,
             "jobs": [
-                {"id": job.id, "status": job.status, "source": job.source[:180], "updated_at": job.updated_at}
+                {"id": job.id, "status": job.status, "source": job.source[:180], "updated_at": job.updated_at,
+                 "attempts": job.attempts, "last_error": job.last_error}
                 for job in jobs
             ],
+            "control": {
+                "upload_destination": self.upload_destination,
+                "telegram_channel": str(self.upload_chat_id or ""),
+                "filenext_channel": str(self.filenext_chat_id or ""),
+                "filenext_configured": self.filenext_uploader.configured(),
+                "progress_notifications": bool(self.progress_notifications),
+                "automation_enabled": self.job_store.automation_enabled(),
+                "watches": [
+                    {"id": w.id, "site": w.site, "url": w.url, "last_scanned_at": w.last_scanned_at,
+                     "owner_id": w.owner_id}
+                    for w in self.job_store.list_watches(limit=100)
+                ],
+                "search_site": self._default_search_site(self._owner_ids_ordered[0]) if self._owner_ids_ordered else "both",
+                "owners": list(self._owner_ids_ordered),
+                "model_run": ("running" if self._model_run_task and not self._model_run_task.done() else "stopped"),
+                "dashboard_url": self._dashboard_current_url,
+                "backup_enabled": self.backup_manager is not None,
+                "backup_files": len(list((self.download_dir / "telegram-backups").glob("*")))
+                    if (self.download_dir / "telegram-backups").exists() else 0,
+                "disk": disk_info,
+                "memory": memory_info,
+            },
         }
 
     async def _dashboard_action(self, path: str, body: bytes) -> dict:
+        try:
+            data = json.loads(body or b"{}") if body else {}
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise ValueError("Enter valid JSON.") from exc
+        if not isinstance(data, dict):
+            raise ValueError("Request body must be an object.")
+        if path == "/api/settings/upload":
+            destination = str(data.get("destination", self.upload_destination)).lower()
+            telegram = str(data.get("telegram_channel", "")).strip()
+            filenext_channel = str(data.get("filenext_channel", "")).strip()
+            if telegram:
+                self._set_upload_chat_id(int(telegram) if telegram.lstrip("-").isdigit() else telegram)
+            if filenext_channel:
+                self._set_filenext_chat_id(int(filenext_channel) if filenext_channel.lstrip("-").isdigit() else filenext_channel)
+            if data.get("clear_filenext_key"):
+                self._set_filenext_api_key(None)
+            elif str(data.get("filenext_api_key", "")).strip():
+                self._set_filenext_api_key(str(data["filenext_api_key"]).strip())
+            self._set_upload_destination(destination)
+            if "progress_notifications" in data:
+                self._set_progress_notifications(bool(data["progress_notifications"]))
+            return {"message": "Upload settings saved. API key remains hidden."}
+        if path == "/api/settings/site":
+            site = str(data.get("site", "both")).lower()
+            user_id = self._owner_ids_ordered[0] if self._owner_ids_ordered else 0
+            self._set_default_search_site(user_id, site)
+            return {"message": f"Default search site set to {self._site_label(site)}."}
+        if path == "/api/settings/automation":
+            enabled = bool(data.get("enabled"))
+            await asyncio.to_thread(self.job_store.set_automation_enabled, enabled)
+            if enabled:
+                self._scanner_wakeup.set()
+            return {"message": f"Automatic scanning {'enabled' if enabled else 'disabled'}."}
+        if path == "/api/watch/add":
+            url = str(data.get("url", "")).strip()
+            parsed = urlparse(url)
+            host = (parsed.hostname or "").lower()
+            site = "neporn" if host == "neporn.com" else "1porn" if host in {"1porn.tv", "www.1porn.tv"} else None
+            if parsed.scheme != "https" or site is None:
+                raise ValueError("Only HTTPS Neporn and 1PORN listing URLs can be watched.")
+            page = await self.registry.get(site).list_page(url)
+            if not page.items:
+                raise ValueError("No videos found on that listing page.")
+            owner_id = self._owner_ids_ordered[0] if self._owner_ids_ordered else 0
+            watch, created = await asyncio.to_thread(self.job_store.add_watch, site=site, url=url, owner_id=owner_id)
+            self._scanner_wakeup.set()
+            return {"message": f"{'Saved' if created else 'Already watching'} page #{watch.id}."}
+        match = re.fullmatch(r"/api/watch/(\d+)/remove", path)
+        if match:
+            removed = await asyncio.to_thread(self.job_store.remove_watch, int(match.group(1)))
+            if not removed:
+                raise ValueError("Watch source not found.")
+            return {"message": f"Watch source #{match.group(1)} removed."}
+        if path == "/api/model/start":
+            site = str(data.get("site", "")).lower()
+            if site not in {"neporn", "1porn"}:
+                raise ValueError("Choose Neporn or 1PORN.")
+            if not self._has_delivery_destination():
+                raise ValueError("Configure a working upload destination first.")
+            if self._model_run_task and not self._model_run_task.done():
+                raise ValueError("A random-model run is already active.")
+            self._model_run_stop.clear()
+            dashboard_message = type("DashboardMessage", (), {
+                "chat": type("DashboardChat", (), {"id": self._dashboard_chat_id()})()
+            })()
+            self._model_run_task = asyncio.create_task(
+                self._run_random_models(dashboard_message, site),
+                name=f"missav-dashboard-random-models-{site}",
+            )
+            self._model_run_task.add_done_callback(self._consume_model_task_result)
+            return {"message": f"{site.upper()} random-model run started."}
+        if path == "/api/model/stop":
+            if not self._model_run_task or self._model_run_task.done():
+                raise ValueError("No random-model run is active.")
+            self._model_run_stop.set()
+            return {"message": "Stop requested. The current model will finish before stopping."}
         if path == "/api/submit":
             try:
                 data = json.loads(body or b"{}")
