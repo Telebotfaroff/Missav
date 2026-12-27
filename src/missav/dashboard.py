@@ -36,6 +36,8 @@ _DASHBOARD_HTML = r"""<!doctype html>
 .main{height:100vh;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .main>.queue-panel{display:none}
 .app[data-page="overview"] .main>.queue-panel{display:none}
+.app[data-page="submit"] .main>.layout{display:block}
+.app[data-page="submit"] .main>.layout #activity-panel{display:none}
 .app[data-page="queue"] .main>.queue-panel#queue,
 .app[data-page="upload-settings"] .main>.queue-panel#upload-settings,
 .app[data-page="automation"] .main>.queue-panel#automation,
@@ -70,12 +72,12 @@ _DASHBOARD_HTML = r"""<!doctype html>
 <body>
 <div class="app">
 <aside class="sidebar">
- <div class="brand"><div style="display:flex;align-items:center;gap:12px"><div class="brand-mark">M</div><div><strong>MISSAV</strong><small>OPS CONTROL</small></div></div><button class="nav-toggle" id="nav-toggle" type="button" aria-label="Toggle navigation" onclick="toggleSidebar()">☰</button></div>
+ <div class="brand"><div style="display:flex;align-items:center;gap:12px"><div class="brand-mark">M</div><div><strong>MISSAV</strong><small>OPS CONTROL</small></div></div></div>
  <div><div class="nav-label">WORKSPACE</div><nav class="nav"><a class="active" data-page="overview" href="#overview"><span class="nav-icon">◈</span>Overview</a><a data-page="submit" href="#submit"><span class="nav-icon">＋</span>New task</a><a data-page="queue" href="#queue"><span class="nav-icon">▤</span>Queue manager</a><a data-page="upload-settings" href="#upload-settings"><span class="nav-icon">⇧</span>Upload center</a><a data-page="automation" href="#automation"><span class="nav-icon">⌁</span>Automation</a><a data-page="watch-sources" href="#watch-sources"><span class="nav-icon">◉</span>Watch sources</a><a data-page="bot-settings" href="#bot-settings"><span class="nav-icon">⚙</span>Bot settings</a><a data-page="diagnostics" href="#diagnostics"><span class="nav-icon">▥</span>Diagnostics</a></nav></div>
  <div class="side-foot"><div><span class="live-dot"></span><small>Dashboard service online</small></div><small id="side-updated">Waiting for status…</small></div>
 </aside>
 <main class="main" id="overview">
- <header class="topbar"><div><div class="eyebrow">OPERATIONS / OVERVIEW</div><h1>Control center</h1><div class="sub" id="updated">Connecting to your bot…</div></div><div class="top-actions"><div class="pill"><span class="live-dot"></span><strong id="connection">CONNECTING</strong></div><button class="icon-btn" type="button" onclick="refresh()">↻ Refresh</button></div></header>
+ <header class="topbar"><div style="display:flex;align-items:center;gap:12px"><button class="nav-toggle" id="nav-toggle" type="button" aria-label="Toggle navigation" onclick="toggleSidebar()">☰</button><div><div class="eyebrow">OPERATIONS / OVERVIEW</div><h1>Control center</h1><div class="sub" id="updated">Connecting to your bot…</div></div></div><div class="top-actions"><div class="pill"><span class="live-dot"></span><strong id="connection">CONNECTING</strong></div><button class="icon-btn" type="button" onclick="refresh()">↻ Refresh</button></div></header>
  <section class="stats" id="counts">
   <div class="stat queue"><div class="stat-top"><span>Queued</span><span>◷</span></div><div class="stat-num">—</div><div class="stat-foot">Waiting for worker</div></div>
   <div class="stat running"><div class="stat-top"><span>Running</span><span>↗</span></div><div class="stat-num">—</div><div class="stat-foot">Active jobs</div></div>
@@ -124,7 +126,7 @@ _DASHBOARD_HTML = r"""<!doctype html>
 </div><div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script>
 const token=new URLSearchParams(location.search).get("token");let paused=false,lastJobs=[];let toastTimer;
-function setPage(page){const app=document.querySelector(".app");const valid=["overview","queue","upload-settings","automation","watch-sources","bot-settings","diagnostics"];if(!valid.includes(page))page="overview";app.dataset.page=page;document.querySelectorAll(".nav a").forEach(a=>a.classList.toggle("active",a.dataset.page===page));const heading=document.querySelector(".eyebrow");const title=document.querySelector(".topbar h1");const names={overview:"Overview",queue:"Queue manager","upload-settings":"Upload center",automation:"Automation","watch-sources":"Watch sources","bot-settings":"Bot settings",diagnostics:"Diagnostics"};if(heading)heading.textContent="OPERATIONS / "+names[page].toUpperCase();if(title)title.textContent=names[page];if(innerWidth<=700)document.querySelector(".sidebar").classList.remove("open");}
+function setPage(page){const app=document.querySelector(".app");const valid=["overview","submit","queue","upload-settings","automation","watch-sources","bot-settings","diagnostics"];if(!valid.includes(page))page="overview";app.dataset.page=page;document.querySelectorAll(".nav a").forEach(a=>a.classList.toggle("active",a.dataset.page===page));const heading=document.querySelector(".eyebrow");const title=document.querySelector(".topbar h1");const names={overview:"Overview",submit:"New task",queue:"Queue manager","upload-settings":"Upload center",automation:"Automation","watch-sources":"Watch sources","bot-settings":"Bot settings",diagnostics:"Diagnostics"};if(heading)heading.textContent="OPERATIONS / "+names[page].toUpperCase();if(title)title.textContent=names[page];if(innerWidth<=700)document.querySelector(".sidebar").classList.remove("open");}
 function toggleSidebar(){if(innerWidth<=700)document.querySelector(".sidebar").classList.toggle("open");else document.querySelector(".app").classList.toggle("sidebar-collapsed");}
 document.querySelectorAll(".nav a").forEach(a=>a.addEventListener("click",e=>{e.preventDefault();setPage(a.dataset.page);}));
 setPage("overview");
