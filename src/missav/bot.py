@@ -270,6 +270,27 @@ class MediaBot:
                 raise ValueError("No random-model run is active.")
             self._model_run_stop.set()
             return {"message": "Stop requested. The current model will finish before stopping."}
+        if path == "/api/control/cancel-all":
+            await asyncio.to_thread(self.job_store.set_automation_enabled, False)
+            if self._model_run_task and not self._model_run_task.done():
+                self._model_run_task.cancel()
+                await asyncio.gather(self._model_run_task, return_exceptions=True)
+            cancelled = await asyncio.to_thread(self.job_store.cancel_active_jobs)
+            active_id = self._active_job_id
+            if active_id is not None and self._queue_worker_task and not self._queue_worker_task.done():
+                self._cancel_current_job = True
+                self._queue_worker_task.cancel()
+                await asyncio.sleep(0)
+            self._queue_wakeup.set()
+            self._dashboard_activity = f"Global cancellation from dashboard. Jobs cancelled: {cancelled}."
+            return {"message": f"Global cancellation requested. {cancelled} active/queued jobs cancelled; automation disabled."}
+        if path == "/api/backup/create":
+            if self.backup_manager is None:
+                raise ValueError("Telegram backup is not configured. Set BACKUP_CHAT_ID and restart.")
+            ok = await self.backup_manager.backup_now()
+            if not ok:
+                raise RuntimeError("Backup failed. Check the bot log for the backup error.")
+            return {"message": "Backup created, uploaded and pinned in the Telegram backup channel."}
         if path == "/api/submit":
             try:
                 data = json.loads(body or b"{}")

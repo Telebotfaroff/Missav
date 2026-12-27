@@ -79,7 +79,7 @@ _DASHBOARD_HTML = r"""<!doctype html>
  </section>
  <section class="panel queue-panel" id="bot-settings"><div class="panel-head"><div><h2>Bot settings & access</h2><div class="panel-desc">Review active bot configuration. Owner IDs are sourced from OWNER_IDS at startup.</div></div><span class="section-tag">ACCESS</span></div>
   <div class="settings-grid"><label>Default search site<select id="search-site" class="filter"><option value="both">All enabled sites</option><option value="neporn">Neporn</option><option value="1porn">1PORN</option></select></label><div><div class="panel-desc">Configured owners</div><div id="owner-list" class="activity">Loading…</div></div><div><div class="panel-desc">Backup system</div><div id="backup-state" class="activity">Loading…</div></div></div>
-  <div class="settings-actions"><button class="btn primary" type="button" onclick="saveSite()">Save search preference</button><span class="panel-desc">Admin IDs are read-only; update OWNER_IDS in deployment secrets and restart.</span></div>
+  <div class="settings-actions"><button class="btn primary" type="button" onclick="saveSite()">Save search preference</button><button class="btn" type="button" onclick="createBackup()">Create backup now</button><button class="btn danger" type="button" onclick="cancelAll()">Cancel all jobs & stop automation</button><span class="panel-desc">Admin IDs are read-only; update OWNER_IDS in deployment secrets and restart.</span></div>
  </section>
  <section class="panel queue-panel" id="diagnostics"><div class="panel-head"><div><h2>Runtime diagnostics</h2><div class="panel-desc">Live process memory and download-volume storage information.</div></div><span class="section-tag">HEALTH</span></div>
   <div class="settings-grid"><div><div class="panel-desc">Process memory</div><div id="memory-state" class="activity">Waiting…</div></div><div><div class="panel-desc">Download storage</div><div id="disk-state" class="activity">Waiting…</div></div><div><div class="panel-desc">Runtime</div><div id="runtime-state" class="activity">Connected dashboard</div></div></div>
@@ -108,6 +108,8 @@ async function toggleAuto(){try{const current=document.getElementById("auto-togg
 async function startModel(){try{const d=await apiPost("/api/model/start",{site:document.getElementById("model-site").value});notify(d.message);await loadControl()}catch(e){notify(e.message)}}
 async function stopModel(){try{const d=await apiPost("/api/model/stop");notify(d.message);await loadControl()}catch(e){notify(e.message)}}
 async function removeWatch(id){try{const d=await apiPost("/api/watch/"+id+"/remove");notify(d.message);await loadControl()}catch(e){notify(e.message)}}
+async function createBackup(){try{const d=await apiPost("/api/backup/create");notify(d.message);await loadControl()}catch(e){notify(e.message)}}
+async function cancelAll(){if(!confirm("Cancel all queued/running jobs, stop random-model work, and disable automatic scanning?"))return;try{const d=await apiPost("/api/control/cancel-all");notify(d.message);await refresh();await loadControl()}catch(e){notify(e.message)}}
 document.getElementById("watch-form").addEventListener("submit",async e=>{e.preventDefault();const input=document.getElementById("watch-url"),url=input.value.trim();if(!url)return;try{const d=await apiPost("/api/watch/add",{url});notify(d.message);input.value="";await loadControl()}catch(err){notify(err.message)}});
 refresh();loadControl();setInterval(refresh,3000);setInterval(loadControl,10000);
 </script>
