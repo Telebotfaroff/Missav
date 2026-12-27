@@ -67,6 +67,7 @@ _DASHBOARD_HTML = r"""<!doctype html>
  .app.sidebar-collapsed{grid-template-columns:1fr}
  .sidebar-collapsed .sidebar{padding:18px 15px}
 }
+.app[data-page="submit"] .main>.layout{display:grid}
 </style>
 </head>
 <body>
