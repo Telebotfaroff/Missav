@@ -7,8 +7,8 @@ import json
 import logging
 import os
 import random
-import shutil
 import re
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -199,7 +199,7 @@ class MediaBot:
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise ValueError("Enter valid JSON.") from exc
         if not isinstance(data, dict):
-            raise ValueError("Request body must be an object.")
+            raise TypeError("Request body must be an object.")
         if path == "/api/settings/upload":
             destination = str(data.get("destination", self.upload_destination)).lower()
             telegram = str(data.get("telegram_channel", "")).strip()
