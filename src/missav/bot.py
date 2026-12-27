@@ -2589,11 +2589,15 @@ class MediaBot:
                         force=True,
                     )
                     log.error("%s delivery failed: %s", service, result)
-            if not outcomes:
-                raise RuntimeError("All upload destinations failed: " + " | ".join(failures))
-            delivery_text = "Delivered to " + " + ".join(outcomes)
+            # Every selected destination is required. A partial delivery must
+            # fail the queue job instead of being reported as completed.
             if failures:
-                delivery_text += "\nPartial failure: " + " | ".join(failures)
+                raise RuntimeError(
+                    "Required delivery incomplete: " + " | ".join(failures)
+                )
+            if not outcomes:
+                raise RuntimeError("No upload destination completed successfully.")
+            delivery_text = "Delivered to " + " + ".join(outcomes)
             if not batch_info and dashboard_chat_id is None:
                 await edit_status(
                     f"✅ DELIVERY COMPLETE\n━━━━━━━━━━━━━━━━━━\n🎬 {video.title}\n"
