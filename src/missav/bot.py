@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup, Tag
-os.environ.setdefault("WZGRAM_UPLOAD_POOL_BOT", "4")
+os.environ.setdefault("WZGRAM_UPLOAD_POOL_BOT", "5")
 from wzgram import Client, filters
 from wzgram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
 

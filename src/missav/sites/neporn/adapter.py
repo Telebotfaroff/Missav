@@ -99,7 +99,7 @@ class NepornAdapter(SiteAdapter):
             raise ValueError("Neporn download URL must belong to https://neporn.com")
 
         result = await StreamingDownloader(
-            self.http, workers=env_int("MISSAV_DOWNLOAD_WORKERS", 16, 1, 32), range_chunk_size=8 * 1024 * 1024
+            self.http, workers=env_int("MISSAV_DOWNLOAD_WORKERS", 20, 1, 32), range_chunk_size=8 * 1024 * 1024
         ).download(
             quality,
             destination,

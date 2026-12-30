@@ -18,7 +18,7 @@ Each site has its own adapter. The bot does not register or query any other webs
 - Send a people, collection, category or listing URL to scan its media entries.
 - Select an individual result or download all videos found on the scanned pages. Batch downloads let you choose a preferred quality, with automatic fallback per video.
 - Parallel HTTP Range downloads with one aggregate progress callback; automatically falls back to sequential streaming when the origin does not advertise byte-range support.
-- Neporn defaults: 16 workers with 8 MiB ranges. 1PORN defaults: 16 workers with 2 MiB ranges.
+- Neporn defaults: 20 workers with 8 MiB ranges. 1PORN defaults: 20 workers with 2 MiB ranges.
 - Per-range retries, exact Content-Range/byte-count checks, atomic finalization and cleanup of incomplete files.
 - Persistent SQLite job queue shared by individual and batch downloads.
 - Duplicate protection uses source-scoped IDs/URLs by default. Cross-source deduplication is enabled only when an adapter supplies an explicit shared media identity; the core never guesses identity from titles, filenames or URL patterns.
@@ -57,7 +57,7 @@ Set these required values in `.env`:
 
 Set `UPLOAD_CHAT_ID` to the Telegram video channel ID or username when using Telegram or Both delivery. Add the bot as an administrator there with permission to post messages.
 
-For FileNext delivery, set `FILENEXT_API_KEY` in the environment, or leave it unset and add/change the key from `/upload` in Telegram. API-key management is restricted to IDs listed in `OWNER_IDS`; the bot-saved key is hidden in status messages, takes priority over the environment key, and is included in the configured Telegram state backup. Removing the bot-saved key falls back to the environment key. Optionally set `FILENEXT_CHAT_ID` to a channel where the bot should publish FileNext share links; otherwise links are sent to the requesting chat. Set `DEFAULT_UPLOAD_DESTINATION` to `telegram`, `filenext` or `both` (default: `telegram`). You can also change the destination and channels interactively with `/upload`. You may start with FileNext selected and add the API key later from the bot. FileNext uses `FILENEXT_PART_WORKERS=4` per file and `FILENEXT_TOTAL_PART_WORKERS=4` as the shared total part-upload cap. For Telegram bot uploads, `WZGRAM_UPLOAD_POOL_BOT` controls the number of media sessions; the Colab notebook sets it to `4` to reduce concurrent DC upload requests and improve stability. Increase it only after validating sustained uploads.
+For FileNext delivery, set `FILENEXT_API_KEY` in the environment, or leave it unset and add/change the key from `/upload` in Telegram. API-key management is restricted to IDs listed in `OWNER_IDS`; the bot-saved key is hidden in status messages, takes priority over the environment key, and is included in the configured Telegram state backup. Removing the bot-saved key falls back to the environment key. Optionally set `FILENEXT_CHAT_ID` to a channel where the bot should publish FileNext share links; otherwise links are sent to the requesting chat. Set `DEFAULT_UPLOAD_DESTINATION` to `telegram`, `filenext` or `both` (default: `telegram`). You can also change the destination and channels interactively with `/upload`. You may start with FileNext selected and add the API key later from the bot. FileNext uses `FILENEXT_PART_WORKERS=4` per file and `FILENEXT_TOTAL_PART_WORKERS=4` as the shared total part-upload cap. For Telegram bot uploads, `WZGRAM_UPLOAD_POOL_BOT` controls the number of media sessions; the default and Colab notebook use `5` for a modest speed increase with one active media job. Increase it only after validating sustained uploads.
 
 Optionally set `OWNER_IDS` to comma-separated Telegram user IDs to restrict bot usage. If blank, the bot is available to anyone who can message it.
 
@@ -157,8 +157,8 @@ snapshot with an empty or incomplete local database.
 
 ### Small-server defaults (3 GiB RAM)
 
-The default profile uses 16 download range workers, 4 FileNext part workers,
-4 WZGram upload sessions, 8 Telegram handlers and 3 metadata resolvers.
+The default profile uses 20 download range workers, 4 FileNext part workers,
+5 WZGram upload sessions, 8 Telegram handlers and 3 metadata resolvers.
 Range downloads use fixed workers and 256 KiB chunks; FileNext streams signed
 parts from disk in 256 KiB chunks instead of loading entire parts into RAM.
 FFmpeg uses two codec threads and one filter thread. Metadata responses are
