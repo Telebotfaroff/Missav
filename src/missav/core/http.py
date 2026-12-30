@@ -18,23 +18,38 @@ class HttpClient:
         timeout: float = 25.0,
         user_agent: str = "Mozilla/5.0 (compatible; MissavBot/0.1)",
         max_connections: int = 20,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         limits = httpx.Limits(
             max_connections=max_connections,
-            max_keepalive_connections=max_connections,
+            max_keepalive_connections=min(8, max_connections),
         )
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(timeout),
             limits=limits,
+            transport=transport,
             follow_redirects=True,
             headers={"User-Agent": user_agent},
         )
 
     async def get(self, url: str, **kwargs: object) -> httpx.Response:
         try:
-            response = await self._client.get(url, **kwargs)
-            response.raise_for_status()
-            return response
+            async with self._client.stream("GET", url, **kwargs) as response:
+                response.raise_for_status()
+                # Metadata/posters only; large media uses stream().
+                body = bytearray()
+                async for block in response.aiter_bytes(256 * 1024):
+                    if len(body) + len(block) > 16 * 1024 * 1024:
+                        raise SiteRequestError("Metadata response exceeds 16 MiB.")
+                    body.extend(block)
+                headers = httpx.Headers(response.headers)
+                for name in ("content-encoding", "content-length", "transfer-encoding"):
+                    headers.pop(name, None)
+                return httpx.Response(
+                    response.status_code, headers=headers, content=bytes(body),
+                    request=response.request, extensions=response.extensions,
+                    history=response.history,
+                )
         except httpx.HTTPError as exc:
             raise SiteRequestError(f"GET request failed for {url}: {exc}") from exc
 

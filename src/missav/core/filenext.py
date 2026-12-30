@@ -7,11 +7,14 @@ import inspect
 import logging
 import os
 from collections.abc import Awaitable, Callable
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 import httpx
+
+from missav.core.resource_budget import env_int
 
 log = logging.getLogger(__name__)
 
@@ -19,7 +22,7 @@ API_BASE = "https://openfile.one/api/v1"
 SIMPLE_LIMIT = 25 * 1024 * 1024
 RETRYABLE_STATUSES = {408, 429, 500, 502, 503, 504, 524}
 MAX_RETRIES = 5
-_TOTAL_PARTS = max(1, min(12, int(os.getenv("FILENEXT_TOTAL_PART_WORKERS", "12"))))
+_TOTAL_PARTS = env_int("FILENEXT_TOTAL_PART_WORKERS", 4, 1, 12)
 _PART_SEMAPHORE = asyncio.Semaphore(_TOTAL_PARTS)
 ProgressCallback = Callable[[int, int], Awaitable[None] | None]
 
@@ -40,7 +43,7 @@ class FileNextUploader:
         self.api_key = (api_key if api_key is not None else os.getenv("FILENEXT_API_KEY", "")).strip()
         self.part_workers = max(
             1,
-            min(12, part_workers or int(os.getenv("FILENEXT_PART_WORKERS", "12"))),
+            min(12, part_workers or env_int("FILENEXT_PART_WORKERS", 4, 1, 12)),
         )
         self.simple_limit = max(0, simple_limit)
         self.transport = transport
@@ -96,6 +99,7 @@ class FileNextUploader:
         name: str | None = None,
         on_progress: ProgressCallback | None = None,
     ) -> dict[str, Any]:
+        self._headers()  # Validate credentials before opening an HTTP client.
         file_path = Path(path)
         if not file_path.is_file():
             raise FileNextError(f"FileNext source file does not exist: {file_path}")
@@ -131,14 +135,14 @@ class FileNextUploader:
         on_progress: ProgressCallback | None,
     ) -> dict[str, Any]:
         try:
-            data = await asyncio.to_thread(path.read_bytes)
-            response = await client.post(
-                API_BASE + "/upload",
-                headers=self._headers(),
-                files={"file": (filename, data, "video/mp4")},
-                data={"name": filename},
-                timeout=900,
-            )
+            with path.open("rb") as handle:
+                response = await client.post(
+                    API_BASE + "/upload",
+                    headers=self._headers(),
+                    files={"file": (filename, handle, "video/mp4")},
+                    data={"name": filename},
+                    timeout=900,
+                )
             try:
                 result = response.json()
             except ValueError:
@@ -205,23 +209,24 @@ class FileNextUploader:
         next_index = 0
         first_error: Exception | None = None
 
-        async def read_part(number: int) -> bytes:
-            offset = (number - 1) * part_size
-            length = min(part_size, size - offset)
-
-            def read() -> bytes:
-                with path.open("rb") as handle:
-                    handle.seek(offset)
-                    return handle.read(length)
-
-            payload = await asyncio.to_thread(read)
-            if len(payload) != length:
-                raise FileNextError(f"Could not read FileNext part {number}.")
-            return payload
+        async def stream_part(offset: int, length: int):
+            # Open and seek on each retry; no full multipart body in RAM.
+            with path.open("rb") as handle:
+                handle.seek(offset)
+                remaining = length
+                while remaining:
+                    block = handle.read(min(256 * 1024, remaining))
+                    if not block:
+                        raise FileNextError("Unexpected end of multipart source file.")
+                    remaining -= len(block)
+                    yield block
 
         async def upload_part(number: int) -> None:
             nonlocal transferred
-            payload = await read_part(number)
+            offset = (number - 1) * part_size
+            length = min(part_size, size - offset)
+            if length <= 0:
+                raise FileNextError(f"Invalid FileNext part {number}.")
             last_error: BaseException | None = None
             for attempt in range(MAX_RETRIES):
                 try:
@@ -242,17 +247,17 @@ class FileNextUploader:
                             urls[number] = url
                     if not url:
                         raise FileNextError(f"FileNext did not return a signed URL for part {number}.")
-                    async with _PART_SEMAPHORE:
+                    async with _PART_SEMAPHORE, aclosing(stream_part(offset, length)) as stream:
                         response = await client.put(
                             url,
-                            content=payload,
-                            headers={"Content-Type": "application/octet-stream"},
+                            content=stream,
+                            headers={"Content-Type": "application/octet-stream", "Content-Length": str(length)},
                             timeout=600,
                         )
                     if not response.is_success:
                         raise FileNextError(f"FileNext part {number} returned HTTP {response.status_code}.")
                     async with transferred_lock:
-                        transferred = min(size, transferred + len(payload))
+                        transferred = min(size, transferred + length)
                         current = transferred
                     await self._progress(on_progress, current, size)
                     return

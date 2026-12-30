@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
+from missav.core.resource_budget import env_int
 from missav.core.downloader import DownloadResult, ProgressCallback, StreamingDownloader
 from missav.core.http import HttpClient
 from missav.core.models import SearchPage, Video, VideoQuality
@@ -98,7 +99,7 @@ class NepornAdapter(SiteAdapter):
             raise ValueError("Neporn download URL must belong to https://neporn.com")
 
         result = await StreamingDownloader(
-            self.http, workers=32, range_chunk_size=8 * 1024 * 1024
+            self.http, workers=env_int("MISSAV_DOWNLOAD_WORKERS", 16, 1, 32), range_chunk_size=8 * 1024 * 1024
         ).download(
             quality,
             destination,

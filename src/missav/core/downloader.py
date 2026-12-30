@@ -36,6 +36,26 @@ ProgressCallback = Callable[[DownloadProgress], None | Awaitable[None]]
 _CONTENT_RANGE = re.compile(r"bytes (\d+)-(\d+)/(\d+)", re.IGNORECASE)
 
 
+def _write_at(fd: int, block: bytes, offset: int) -> None:
+    remaining = memoryview(block)
+    while remaining:
+        written = os.pwrite(fd, remaining, offset)
+        if written <= 0:
+            raise OSError("Positional write made no progress")
+        offset += written
+        remaining = remaining[written:]
+
+
+async def _thread_write(fd: int, block: bytes, offset: int) -> None:
+    task = asyncio.create_task(asyncio.to_thread(_write_at, fd, block, offset))
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # Do not close/reuse the file descriptor while the thread writes.
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+
+
 class StreamingDownloader:
     """Download to a temporary file; use parallel ranges when the origin supports them."""
 
@@ -133,16 +153,13 @@ class StreamingDownloader:
         started: float,
         workers: int,
     ) -> DownloadResult:
-        ranges = [
-            (start, min(start + self.range_chunk_size, total) - 1)
-            for start in range(0, total, self.range_chunk_size)
-        ]
+        range_count = (total + self.range_chunk_size - 1) // self.range_chunk_size
         fd = os.open(temporary, os.O_CREAT | os.O_TRUNC | os.O_RDWR, 0o600)
-        os.ftruncate(fd, total)
-        counts = [0] * len(ranges)
-        lock = asyncio.Lock()
+        downloaded = 0
+        next_index = 0
 
-        async def transfer(index: int, start: int, end: int) -> None:
+        async def transfer(start: int, end: int) -> None:
+            nonlocal downloaded
             expected = end - start + 1
             last_error: Exception | None = None
             for attempt in range(self.retries + 1):
@@ -166,16 +183,10 @@ class StreamingDownloader:
                                 continue
                             if received + len(block) > expected:
                                 raise OSError("Range response exceeded its requested length")
-                            if not hasattr(os, "pwrite"):
-                                raise OSError("Parallel positional writes are unavailable")
-                            await asyncio.to_thread(os.pwrite, fd, block, start + received)
+                            await _thread_write(fd, block, start + received)
                             received += len(block)
-                            async with lock:
-                                delta = received - counts[index]
-                                counts[index] = received
-                                downloaded = sum(counts)
-                            if delta:
-                                await self._notify(progress, downloaded, total, started)
+                            downloaded += len(block)
+                            await self._notify(progress, downloaded, total, started)
                     if received != expected:
                         raise OSError(
                             f"Range length mismatch: expected {expected}, received {received}"
@@ -183,32 +194,37 @@ class StreamingDownloader:
                     return
                 except Exception as exc:  # noqa: BLE001 - retry individual range failures
                     last_error = exc
-                    async with lock:
-                        counts[index] = 0
+                    downloaded -= received
                     if attempt < self.retries:
                         await asyncio.sleep(0.25 * (attempt + 1))
             raise OSError(f"Range {start}-{end} failed after retries: {last_error}") from last_error
 
+        async def worker() -> None:
+            nonlocal next_index
+            while next_index < range_count:
+                index = next_index
+                next_index += 1
+                start = index * self.range_chunk_size
+                await transfer(start, min(start + self.range_chunk_size, total) - 1)
+
+        tasks = []
         try:
-            semaphore = asyncio.Semaphore(workers)
-
-            async def limited(index: int, start: int, end: int) -> None:
-                async with semaphore:
-                    await transfer(index, start, end)
-
-            await asyncio.gather(*(
-                limited(index, start, end)
-                for index, (start, end) in enumerate(ranges)
-            ))
+            os.ftruncate(fd, total)
+            tasks = [asyncio.create_task(worker()) for _ in range(min(workers, range_count))]
+            await asyncio.gather(*tasks)
             os.fsync(fd)
         finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             os.close(fd)
         return DownloadResult(
             temporary,
             total,
             max(time.monotonic() - started, 0.0),
             parallel=True,
-            workers=min(workers, len(ranges)),
+            workers=min(workers, range_count),
         )
 
     async def download(

@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup, Tag
+os.environ.setdefault("WZGRAM_UPLOAD_POOL_BOT", "4")
 from wzgram import Client, filters
 from wzgram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -23,6 +24,7 @@ from missav.core.job_store import Job, JobStore
 from missav.core.model_discovery import extract_model_profiles
 from missav.core.models import SearchPage, Video, VideoQuality
 from missav.core.registry import SiteRegistry
+from missav.core.resource_budget import BoundedCache, MemoryBudget, env_int
 from missav.core.telegram_backup import TelegramBackupManager
 from missav.core.telegram_guard import TelegramGuard, flood_seconds
 from missav.core.transfer_dashboard import render_transfer_center
@@ -47,7 +49,8 @@ class MediaBot:
         backup_chat_id: int | str | None = None,
         download_dir: str = "downloads",
     ) -> None:
-        self.http = HttpClient(timeout=35, max_connections=48)
+        self.http = HttpClient(timeout=35, max_connections=env_int("MISSAV_HTTP_CONNECTIONS", 24, 4, 48))
+        self._memory_budget = MemoryBudget()
         self.registry = SiteRegistry()
         self.registry.register(NepornAdapter(self.http))
         self.registry.register(OnePornAdapter(self.http))
@@ -65,12 +68,12 @@ class MediaBot:
         self.filenext_uploader = FileNextUploader()
         self.download_dir = Path(download_dir)
         self.download_dir.mkdir(parents=True, exist_ok=True)
-        self._videos: dict[str, Video] = {}
-        self._pages: dict[str, SearchPage] = {}
-        self._batch_qualities: dict[str, tuple[str, ...]] = {}
-        self._batch_limits: dict[str, int | None] = {}
-        self._pending_batch_counts: dict[int, str] = {}
-        self._pending_searches: dict[str, tuple[int, str]] = {}
+        self._videos = BoundedCache(512)
+        self._pages = BoundedCache(128)
+        self._batch_qualities = BoundedCache(128)
+        self._batch_limits = BoundedCache(128)
+        self._pending_batch_counts = BoundedCache(128)
+        self._pending_searches = BoundedCache(128)
         self._local_db_existed = (self.download_dir / "jobs.sqlite3").is_file()
         self._restore_pending_path = self.download_dir / ".telegram-restore-pending"
         if backup_chat_id is not None and not self._local_db_existed:
@@ -85,7 +88,7 @@ class MediaBot:
         self._batch_runs: dict[str, dict] = {}
         self._batch_producer_tasks: set[asyncio.Task] = set()
         self._batch_scan_status: dict[str, dict] = {}
-        self._batch_first_details: dict[str, Video] = {}
+        self._batch_first_details = BoundedCache(128)
         self._scanner_wakeup = asyncio.Event()
         self._queue_worker_task: asyncio.Task | None = None
         self._active_job_id: int | None = None
@@ -125,7 +128,7 @@ class MediaBot:
             api_id=api_id,
             api_hash=api_hash,
             bot_token=bot_token,
-            workers=16,
+            workers=env_int("MISSAV_BOT_WORKERS", 8, 2, 16),
             workdir=str(session_dir),
             sleep_threshold=0,
         )
@@ -285,6 +288,8 @@ class MediaBot:
         self, chat_id: int | str, *, download: str | None = None,
         upload: str | None = None, force: bool = False,
     ) -> None:
+        if not self.progress_notifications:
+            return
         state = self._queue_dashboards.setdefault(str(chat_id), {
             "chat_id": chat_id, "message": None, "last_edit": 0.0,
             "last_text": "", "completed": 0, "failed": 0,
@@ -1369,7 +1374,7 @@ class MediaBot:
     async def _produce_batch(self, page, preferred_quality, limit, chat_id,
                              batch_id, batch, stats, cached_first):
         try:
-            workers = max(1, min(12, int(os.getenv("METADATA_RESOLVER_WORKERS", "4"))))
+            workers = env_int("METADATA_RESOLVER_WORKERS", 3, 1, 12)
         except ValueError:
             workers = 4
 
@@ -1801,6 +1806,9 @@ class MediaBot:
         try:
             while True:
                 if current_task is None:
+                    if not self._memory_budget.can_start():
+                        await asyncio.sleep(3)
+                        continue
                     async with self._queue_claim_lock:
                         job = await asyncio.to_thread(self.job_store.claim_next)
                     if job is None:
@@ -1828,6 +1836,13 @@ class MediaBot:
                 # Keep exactly one next video downloading/prepared while the
                 # current video uploads. Its upload gate stays closed until
                 # every destination for the current video has finished.
+                if not self._memory_budget.can_start():
+                    if current_task.done():
+                        await current_task
+                        current_task = None
+                        self._active_job_id = None
+                    await asyncio.sleep(2)
+                    continue
                 async with self._queue_claim_lock:
                     next_job = await asyncio.to_thread(self.job_store.claim_next)
                 if next_job is None:
@@ -2398,7 +2413,7 @@ class MediaBot:
         chat_id = message.chat.id
         adapter = self.registry.get(site)
         try:
-            workers = max(1, min(12, int(os.getenv("METADATA_RESOLVER_WORKERS", "4"))))
+            workers = env_int("METADATA_RESOLVER_WORKERS", 3, 1, 12)
         except ValueError:
             workers = 4
 

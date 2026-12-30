@@ -8,6 +8,7 @@ from urllib.parse import urlencode, urljoin, urlparse
 
 from bs4 import BeautifulSoup, Tag
 
+from missav.core.resource_budget import env_int
 from missav.core.downloader import DownloadResult, ProgressCallback, StreamingDownloader
 from missav.core.errors import SiteRequestError
 from missav.core.models import SearchPage, Video, VideoQuality
@@ -356,7 +357,7 @@ class OnePornAdapter(SiteAdapter):
             raise ValueError("Selected quality must belong to a 1PORN video")
         _media_url(quality.url, video.url)
         downloader = StreamingDownloader(
-            self.http, workers=32, range_chunk_size=2 * 1024 * 1024
+            self.http, workers=env_int("MISSAV_DOWNLOAD_WORKERS", 16, 1, 32), range_chunk_size=2 * 1024 * 1024
         )
         try:
             result = await downloader.download(

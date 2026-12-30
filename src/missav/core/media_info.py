@@ -25,7 +25,7 @@ async def probe_video(path: str | Path, *, timeout: float = 30.0) -> dict[str, A
         return await _probe_video_with_ffmpeg(target, timeout=timeout)
     process = await asyncio.create_subprocess_exec(
         executable,
-        "-v", "error",
+        "-v", "error", "-threads", "2",
         "-select_streams", "v:0",
         "-show_entries",
         "format=duration,size,bit_rate,format_name:stream=codec_name,width,height,avg_frame_rate",
@@ -37,9 +37,15 @@ async def probe_video(path: str | Path, *, timeout: float = 30.0) -> dict[str, A
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
     except TimeoutError:
-        process.kill()
+        if process.returncode is None:
+            process.kill()
         await process.communicate()
         raise RuntimeError("ffprobe timed out while reading the downloaded video.") from None
+    except asyncio.CancelledError:
+        if process.returncode is None:
+            process.kill()
+        await process.communicate()
+        raise
     if process.returncode != 0:
         detail = stderr.decode("utf-8", errors="replace").strip()
         raise RuntimeError(f"ffprobe could not read the downloaded video: {detail[:400]}")
@@ -76,16 +82,22 @@ async def _probe_video_with_ffmpeg(
     """Extract metadata when a separate ffprobe binary is unavailable."""
     process = await asyncio.create_subprocess_exec(
         _ffmpeg_executable(),
-        "-hide_banner", "-i", str(target),
+        "-hide_banner", "-threads", "2", "-i", str(target),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
     try:
         _stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
     except TimeoutError:
-        process.kill()
+        if process.returncode is None:
+            process.kill()
         await process.communicate()
         raise RuntimeError("FFmpeg timed out while reading video metadata.") from None
+    except asyncio.CancelledError:
+        if process.returncode is None:
+            process.kill()
+        await process.communicate()
+        raise
     detail = stderr.decode("utf-8", errors="replace")
     duration_match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", detail)
     video_match = re.search(
@@ -120,7 +132,7 @@ async def prepare_streamable_mp4(
     temporary = target.with_name(f"{target.stem}.faststart.tmp.mp4")
     process = await asyncio.create_subprocess_exec(
         executable,
-        "-hide_banner", "-loglevel", "error", "-y",
+        "-hide_banner", "-loglevel", "error", "-y", "-threads", "2", "-filter_threads", "1",
         "-i", str(target),
         "-map", "0:v:0",
         "-map", "0:a?",
@@ -134,10 +146,17 @@ async def prepare_streamable_mp4(
     try:
         _stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
     except TimeoutError:
-        process.kill()
+        if process.returncode is None:
+            process.kill()
         await process.communicate()
         temporary.unlink(missing_ok=True)
         raise RuntimeError("FFmpeg timed out while preparing the streamable MP4.") from None
+    except asyncio.CancelledError:
+        if process.returncode is None:
+            process.kill()
+        await process.communicate()
+        temporary.unlink(missing_ok=True)
+        raise
     if process.returncode != 0 or not temporary.exists() or temporary.stat().st_size == 0:
         detail = stderr.decode("utf-8", errors="replace").strip()
         temporary.unlink(missing_ok=True)
@@ -162,12 +181,12 @@ async def prepare_website_thumbnail(
     for quality in (5, 8, 11, 14, 17):
         process = await asyncio.create_subprocess_exec(
             executable,
-            "-hide_banner", "-loglevel", "error", "-y",
+            "-hide_banner", "-loglevel", "error", "-y", "-threads", "2", "-filter_threads", "1",
             "-i", "pipe:0",
             "-frames:v", "1",
             "-vf", "scale=320:320:force_original_aspect_ratio=decrease",
             "-q:v", str(quality),
-            "-f", "image2",
+            "-threads", "2", "-f", "image2",
             str(output),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -179,10 +198,17 @@ async def prepare_website_thumbnail(
                 timeout=timeout,
             )
         except TimeoutError:
-            process.kill()
+            if process.returncode is None:
+                process.kill()
             await process.communicate()
             output.unlink(missing_ok=True)
             raise RuntimeError("FFmpeg timed out while normalizing the website thumbnail.") from None
+        except asyncio.CancelledError:
+            if process.returncode is None:
+                process.kill()
+            await process.communicate()
+            output.unlink(missing_ok=True)
+            raise
         if process.returncode != 0 or not output.exists() or output.stat().st_size == 0:
             detail = stderr.decode("utf-8", errors="replace").strip()
             output.unlink(missing_ok=True)
@@ -212,14 +238,14 @@ async def prepare_filenext_thumbnail(
     output.parent.mkdir(parents=True, exist_ok=True)
     process = await asyncio.create_subprocess_exec(
         executable,
-        "-hide_banner", "-loglevel", "error", "-y",
+        "-hide_banner", "-loglevel", "error", "-y", "-threads", "2", "-filter_threads", "1",
         "-i", "pipe:0",
         "-frames:v", "1",
         "-vf", "scale=1600:1600:force_original_aspect_ratio=decrease:force_divisible_by=2",
         "-q:v", "2",
         "-qmin", "2",
         "-qmax", "3",
-        "-f", "image2",
+        "-threads", "2", "-f", "image2",
         str(output),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
@@ -231,10 +257,17 @@ async def prepare_filenext_thumbnail(
             timeout=timeout,
         )
     except TimeoutError:
-        process.kill()
+        if process.returncode is None:
+            process.kill()
         await process.communicate()
         output.unlink(missing_ok=True)
         raise RuntimeError("FFmpeg timed out while preparing the FileNext poster.") from None
+    except asyncio.CancelledError:
+        if process.returncode is None:
+            process.kill()
+        await process.communicate()
+        output.unlink(missing_ok=True)
+        raise
     if process.returncode != 0 or not output.exists() or output.stat().st_size == 0:
         detail = stderr.decode("utf-8", errors="replace").strip()
         output.unlink(missing_ok=True)
@@ -260,13 +293,13 @@ async def generate_video_thumbnail(
     async def extract(at: str, quality: int) -> tuple[int, bytes]:
         process = await asyncio.create_subprocess_exec(
             executable,
-            "-hide_banner", "-loglevel", "error", "-y",
+            "-hide_banner", "-loglevel", "error", "-y", "-threads", "2", "-filter_threads", "1",
             "-ss", at,
             "-i", str(source),
             "-frames:v", "1",
             "-vf", "scale=320:320:force_original_aspect_ratio=decrease",
             "-q:v", str(quality),
-            "-f", "image2",
+            "-threads", "2", "-f", "image2",
             str(output),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -274,9 +307,16 @@ async def generate_video_thumbnail(
         try:
             _stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
         except TimeoutError:
-            process.kill()
+            if process.returncode is None:
+                process.kill()
             await process.communicate()
             raise RuntimeError("FFmpeg timed out while generating the video thumbnail.") from None
+        except asyncio.CancelledError:
+            if process.returncode is None:
+                process.kill()
+            await process.communicate()
+            output.unlink(missing_ok=True)
+            raise
         return process.returncode, stderr
 
     code, stderr = await extract("1", 6)
