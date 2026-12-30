@@ -323,6 +323,22 @@ class JobStore:
             row = connection.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         return self._to_job(row)
 
+    def get_statuses(self, job_ids) -> dict[int, str]:
+        """Read many job states using one connection and bounded IN queries."""
+        ids = tuple(dict.fromkeys(int(job_id) for job_id in job_ids))
+        if not ids:
+            return {}
+        result = {}
+        with closing(self._connect()) as connection:
+            for offset in range(0, len(ids), 500):
+                chunk = ids[offset:offset + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = connection.execute(
+                    f"SELECT id, status FROM jobs WHERE id IN ({placeholders})", chunk
+                ).fetchall()
+                result.update({int(row["id"]): str(row["status"]) for row in rows})
+        return result
+
     def list_jobs(self, *, status: str | None = None, limit: int = 50) -> list[Job]:
         if limit < 1:
             raise ValueError("limit must be at least 1")

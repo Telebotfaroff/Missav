@@ -42,7 +42,7 @@ def _transfer_lines(job, transfer, *, progress=True):
     return lines
 
 
-def render_transfer_center(*, counts, transfers, queued, worker_online, notice=None, batch_stats=None):
+def render_transfer_center(*, counts, transfers, queued, worker_online, notice=None, batch_stats=None, model_stats=None):
     lines = [
         "⚡ **MISSAV · TRANSFER CENTER**",
         "━━━━━━━━━━━━━━━━━━━━",
@@ -62,6 +62,30 @@ def render_transfer_center(*, counts, transfers, queued, worker_online, notice=N
         ])
         if batch_stats.get("scan_error"):
             lines.append(f"⚠️ Pagination stopped: {_safe(batch_stats['scan_error'])}")
+
+    if model_stats:
+        model = model_stats.get("model") or {}
+        lines.extend([
+            "━━━━━━━━━━━━━━━━━━━━", "🎲 **RANDOM MODEL RUN**",
+            f"🌐 {_safe(model_stats.get('site'))} · **{_safe(model_stats.get('phase'))}**",
+            f"📚 Directory pages: **{model_stats.get('directory_pages', 0)}** · Profiles: **{model_stats.get('profiles_discovered', 0)}**",
+            f"👥 Models processed: **{model_stats.get('models_processed', 0)}** · Uploads: **{model_stats.get('completed_uploads', 0)}**",
+        ])
+        if model_stats.get("current_model"):
+            lines.extend([
+                f"👤 {_safe(model_stats['current_model'], 100)}",
+                f"🕷 Model pages: {model.get('pages', 0)} · Discovered: {model.get('discovered', 0)}",
+                f"📥 Added: {model.get('queued', 0)} · Skipped: {model.get('duplicates', 0) + model.get('repeated', 0)}",
+                f"⏳ {'Tracked jobs' if model_stats.get('phase') == 'Processing model' else 'Pending uploads'}: {model_stats.get('pending_jobs', 0)} · Errors: {model_stats.get('errors', 0)}",
+            ])
+        if model_stats.get("directory_error") or model_stats.get("directory_limited"):
+            lines.append("⚠️ Directory discovery ended early.")
+        if model.get("scan_error"):
+            lines.append(f"⚠️ Model scan: {_safe(model['scan_error'])}")
+        if model_stats.get("stop_requested") and model_stats.get("phase") not in {"Finished", "Stopped", "Cancelled", "Failed", "Partial"}:
+            lines.append("🛑 Finishing current model, then stopping.")
+        elif model_stats.get("phase") not in {"Finished", "Stopped", "Cancelled", "Failed", "Partial"}:
+            lines.append("/dlstop · stop after current model")
 
     if counts.get("running") and not transfers:
         lines.append("⚙️ Active job is preparing or retrying.")

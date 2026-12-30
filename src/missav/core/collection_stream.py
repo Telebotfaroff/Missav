@@ -7,7 +7,7 @@ import logging
 log = logging.getLogger(__name__)
 
 
-async def stream_collection(first_page, fetch_page, process_item, *, root_url, limit, workers, stats):
+async def stream_collection(first_page, fetch_page, process_item, *, root_url, limit, workers, stats, max_pages=None):
     """Scan incrementally; resolve and enqueue cards concurrently with pagination.
 
     The limit applies to distinct discovered entries, not successful deliveries.
@@ -38,6 +38,9 @@ async def stream_collection(first_page, fetch_page, process_item, *, root_url, l
                 break
             next_url = page.next_url
             if not next_url or next_url in seen_pages:
+                break
+            if max_pages is not None and stats["pages"] >= max_pages:
+                stats["scan_error"] = "Page limit reached"
                 break
             seen_pages.add(next_url)
             try:

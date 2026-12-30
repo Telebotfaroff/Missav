@@ -6,7 +6,6 @@ import asyncio
 import json
 import logging
 import os
-import random
 import re
 import time
 import uuid
@@ -28,6 +27,7 @@ from missav.core.telegram_backup import TelegramBackupManager
 from missav.core.telegram_guard import TelegramGuard, flood_seconds
 from missav.core.transfer_dashboard import render_transfer_center
 from missav.core.collection_stream import stream_collection
+from missav.core.model_stream import run_model_pipeline
 from missav.sites.neporn.adapter import NepornAdapter
 from missav.sites.oneporn.adapter import OnePornAdapter
 
@@ -96,6 +96,7 @@ class MediaBot:
         self._backup_task: asyncio.Task | None = None
         self._model_run_task: asyncio.Task | None = None
         self._model_run_stop = asyncio.Event()
+        self._model_run_stats: dict[str, dict] = {}
         self._settings_path = self.download_dir / "bot-settings.json"
         self._user_settings = self._load_user_settings()
         self._load_global_delivery_settings()
@@ -499,6 +500,7 @@ class MediaBot:
             worker_online=bool(self._queue_worker_task and not self._queue_worker_task.done()),
             notice=notice,
             batch_stats=getattr(self, "_batch_scan_status", {}).get(str(chat_id)),
+            model_stats=getattr(self, "_model_run_stats", {}).get(str(chat_id)),
         )
 
     async def _show_manual_transfer(self, message, *, edit: bool = False, notice: str | None = None):
@@ -563,16 +565,18 @@ class MediaBot:
             command = (message.text or "").split()[0].split("@", 1)[0].lower()
             site = {"/dl1p": "1porn", "/dlne": "neporn"}[command]
             self._model_run_stop.clear()
+            stats = {"site": site.upper(), "phase": "Discovering", "current_model": "",
+                     "directory_pages": 0, "profiles_discovered": 0, "models_started": 0,
+                     "models_processed": 0, "completed_uploads": 0, "errors": 0,
+                     "pending_jobs": 0, "model": {}, "stop_requested": False}
+            self._model_run_stats[str(message.chat.id)] = stats
             self._model_run_task = asyncio.create_task(
-                self._run_random_models(message, site),
+                self._run_random_models(message, site, stats),
                 name=f"missav-random-models-{site}",
             )
             self._model_run_task.add_done_callback(self._consume_model_task_result)
-            await message.reply_text(
-                f"🎲 **{site.upper()} random-model run started**\n"
-                "I’ll randomize the discovered model list, queue every video from one model, "
-                "wait for that model’s queued uploads to finish, then move to the next model.\n"
-                "Use /dlstop to stop after the current model."
+            await self._show_manual_transfer(
+                message, notice=f"{site.upper()} model run started · /dlstop finishes the current model."
             )
 
         @self.app.on_message(filters.private & filters.command("dlstop"))
@@ -582,6 +586,9 @@ class MediaBot:
             if not self._model_run_task or self._model_run_task.done():
                 return await message.reply_text("No random-model run is active.")
             self._model_run_stop.set()
+            for stats in self._model_run_stats.values():
+                if stats.get("phase") not in {"Finished", "Stopped", "Cancelled", "Failed", "Partial"}:
+                    stats["stop_requested"] = True
             await message.reply_text("🛑 Stop requested. The current model will finish its queued videos; no next model will be started.")
 
         @self.app.on_message(filters.private & filters.command(["cancel", "cancelall"]))
@@ -2325,28 +2332,22 @@ class MediaBot:
             thumbnail_path.unlink(missing_ok=True)
             filenext_thumbnail_path.unlink(missing_ok=True)
 
-    async def _discover_model_profiles(self, site: str) -> list[tuple[str, str]]:
+    async def _iter_model_profile_pages(self, site: str, stats: dict):
+        """Yield directory pages immediately instead of collecting the entire directory."""
         adapter = self.registry.get(site)
         base_url = adapter.base_url.rstrip("/") + "/"
-        directory_url = urljoin(base_url, "models/")
-        candidates = [directory_url]
-        profiles: dict[str, str] = {}
-        visited: set[str] = set()
-
+        page_url = urljoin(base_url, "models/")
+        visited = set()
+        found = False
+        # Preserve the established directory safety cap.
         for _ in range(40):
-            if not candidates:
+            if not page_url or page_url in visited:
                 break
-            page_url = candidates.pop(0)
-            if page_url in visited:
-                continue
             visited.add(page_url)
             response = await adapter.http.get(page_url)
-            for profile_url, label in extract_model_profiles(
-                response.text, str(response.url), site
-            ):
-                profiles.setdefault(profile_url, label)
+            profiles = list(extract_model_profiles(response.text, str(response.url), site))
+            found = found or bool(profiles)
 
-            next_url = None
             if site == "1porn":
                 next_url = adapter._next_url(response.text, str(response.url))
             else:
@@ -2354,174 +2355,123 @@ class MediaBot:
                 next_link = soup.select_one(
                     ".pagination.np-pager a[rel='next'], .pagination.np-pager .next a, a[rel~='next']"
                 )
-                if isinstance(next_link, Tag) and next_link.get("href"):
-                    next_url = urljoin(str(response.url), str(next_link["href"]))
-            if next_url and next_url not in visited:
-                candidates.append(next_url)
+                next_url = urljoin(str(response.url), str(next_link["href"])) if (
+                    isinstance(next_link, Tag) and next_link.get("href")
+                ) else None
+            yield profiles
+            page_url = next_url
+        else:
+            if page_url and page_url not in visited:
+                stats["directory_limited"] = True
 
-        # Some templates expose model links on the home page but not in the directory index.
-        if not profiles:
+        if not found:
             response = await adapter.http.get(base_url)
-            profiles.update(
-                extract_model_profiles(response.text, str(response.url), site)
-            )
-        return list(profiles.items())
+            yield list(extract_model_profiles(response.text, str(response.url), site))
 
     @staticmethod
     def _quality_rank(quality: VideoQuality) -> int:
         match = re.search(r"(\d{3,4})\s*p", quality.label, re.IGNORECASE)
         return int(match.group(1)) if match else 0
 
-    async def _edit_model_status(self, status, text: str) -> bool:
-        """Treat Telegram's unchanged-message response as a harmless no-op."""
-        try:
-            await self._edit_telegram_status(status, text)
-            return True
-        except Exception as exc:
-            if type(exc).__name__ == "MessageNotModified":
-                return False
-            raise
-
-    async def _wait_for_model_jobs(self, job_ids: set[int], status, model_name: str) -> tuple[int, int]:
+    async def _wait_for_model_jobs(self, job_ids: set[int], stats: dict) -> tuple[int, int]:
         completed = failed = 0
         pending = set(job_ids)
-        last_update = 0.0
+        stats["pending_jobs"] = len(pending)
         while pending:
+            states = await asyncio.to_thread(self.job_store.get_statuses, pending)
             for job_id in tuple(pending):
-                job = await asyncio.to_thread(self.job_store.get, job_id)
-                if job is None or job.status in {"completed", "failed", "cancelled"}:
+                state = states.get(job_id)
+                if state is None or state in {"completed", "failed", "cancelled"}:
                     pending.discard(job_id)
-                    if job and job.status == "completed":
+                    if state == "completed":
                         completed += 1
-                    elif job:
+                    else:
                         failed += 1
-            now = time.monotonic()
-            if now - last_update >= 10:
-                await self._edit_model_status(
-                    status,
-                    f"🎬 **MODEL IN PROGRESS**\n"
-                    f"👤 {model_name}\n"
-                    f"⏳ Waiting for Telegram queue\n"
-                    f"✅ Completed: {completed} · ⏳ Remaining: {len(pending)} · ❌ Failed: {failed}\n"
-                    "Use /dlstop to finish this model and stop before the next one."
-                )
-                last_update = now
+            stats["pending_jobs"] = len(pending)
+            stats["model_completed"] = completed
+            stats["model_failed"] = failed
             if pending:
                 await asyncio.sleep(2)
         return completed, failed
 
-    async def _run_random_models(self, message, site: str) -> None:
-        status = None
-        total_models = total_videos = total_failed = 0
+    async def _run_random_models(self, message, site: str, stats: dict) -> None:
+        chat_id = message.chat.id
+        adapter = self.registry.get(site)
         try:
-            status = await message.reply_text(f"🔎 Discovering {site.upper()} model profiles…")
-            if status is None:
-                log.info("Random-model run for %s paused because Telegram notifications are cooling down", site)
+            workers = max(1, min(12, int(os.getenv("METADATA_RESOLVER_WORKERS", "4"))))
+        except ValueError:
+            workers = 4
+
+        async def process_model(model_url, model_name):
+            if self._model_run_stop.is_set():
                 return
+            model_stats = {"phase": "Opening", "pages": 0, "discovered": 0, "queued": 0,
+                           "duplicates": 0, "repeated": 0, "errors": 0, "scan_error": ""}
+            stats.update(current_model=model_name, phase="Processing model", model=model_stats,
+                         pending_jobs=0, model_completed=0, model_failed=0)
+            job_ids = set()
+
+            async def process_card(card):
+                detail = await adapter.get_video(card.url)
+                if not detail.qualities:
+                    raise ValueError("No available quality")
+                quality = max(detail.qualities, key=self._quality_rank)
+                async with self._queue_claim_lock:
+                    insert = asyncio.create_task(self._enqueue_job(detail, quality, chat_id=chat_id))
+                    try:
+                        job, created = await asyncio.shield(insert)
+                    except asyncio.CancelledError:
+                        await insert
+                        raise
+                    # Existing completed duplicates are not counted as new uploads.
+                    # Active duplicates must finish before this model is left.
+                    if created or job.status in {"queued", "running"}:
+                        job_ids.add(job.id)
+                        stats["pending_jobs"] = len(job_ids)
+                    return created
+
+            try:
+                first = await adapter.list_page(model_url)
+                await stream_collection(
+                    first, adapter.list_page, process_card, root_url=model_url, limit=None,
+                    workers=workers, stats=model_stats, max_pages=100,
+                )
+            except Exception as exc:
+                model_stats["phase"] = "Failed"
+                model_stats["scan_error"] = type(exc).__name__
+                log.exception("Could not finish model collection; keeping already queued jobs")
+
+            # A stop request deliberately does not interrupt this model's work.
+            stats["phase"] = "Waiting for uploads"
+            completed, failed = await self._wait_for_model_jobs(job_ids, stats)
+            stats["completed_uploads"] += completed
+            stats["errors"] += failed + model_stats.get("errors", 0) + bool(model_stats.get("scan_error"))
+            stats["phase"] = "Selecting next model"
+
+        try:
             if not self._has_delivery_destination():
-                return await self._edit_model_status(status, "⚙️ Configure the selected upload destination in /upload first.")
-            models = await self._discover_model_profiles(site)
-            if not models:
-                return await self._edit_model_status(status, 
-                    f"❌ No model profiles were discovered from {self.registry.get(site).base_url}models/."
-                )
-            random.shuffle(models)
-            await self._edit_model_status(status, 
-                f"🎲 **{site.upper()} MODEL RUN**\n"
-                f"👥 Discovered: {len(models)} profiles\n"
-                "Order randomized. Each model’s videos will finish uploading before the next model starts."
+                stats["phase"] = "Failed"
+                stats["error"] = "Delivery not configured"
+                return
+            await run_model_pipeline(
+                self._iter_model_profile_pages(site, stats), process_model,
+                stop=self._model_run_stop, stats=stats,
             )
-
-            for model_index, (model_url, model_name) in enumerate(models, 1):
-                if self._model_run_stop.is_set():
-                    break
-                page_url = model_url
-                visited_pages: set[str] = set()
-                seen_videos: set[str] = set()
-                model_job_ids: set[int] = set()
-                model_errors = 0
-                page_count = 0
-                while page_url and page_url not in visited_pages and page_count < 100:
-                    visited_pages.add(page_url)
-                    page_count += 1
-                    page = await self.registry.get(site).list_page(page_url)
-                    cards = []
-                    for card in page.items:
-                        identity = card.video_id or card.url
-                        if identity in seen_videos:
-                            continue
-                        seen_videos.add(identity)
-                        cards.append(card)
-
-                    semaphore = asyncio.Semaphore(
-                        max(1, min(12, int(os.getenv("METADATA_RESOLVER_WORKERS", "4"))))
-                    )
-
-                    async def resolve_model_card(
-                        card,
-                        *,
-                        _semaphore=semaphore,
-                        _job_ids=model_job_ids,
-                        _site=site,
-                        _chat_id=message.chat.id,
-                    ) -> None:
-                        nonlocal model_errors
-                        try:
-                            async with _semaphore:
-                                detail = await self.registry.get(_site).get_video(card.url)
-                            if not detail.qualities:
-                                model_errors += 1
-                                return
-                            quality = max(detail.qualities, key=self._quality_rank)
-                            job, _created = await self._enqueue_job(
-                                detail,
-                                quality,
-                                chat_id=_chat_id,
-                            )
-                            _job_ids.add(job.id)
-                        except Exception:
-                            model_errors += 1
-                            log.exception("Random model run could not queue %s", card.url)
-
-                    # Resolve this listing page concurrently. Each completed
-                    # detail is enqueued immediately, so the queue worker can
-                    # download it while remaining links/pages are still loading.
-                    await asyncio.gather(*(resolve_model_card(card) for card in cards))
-                    page_url = page.next_url
-
-                total_models += 1
-                queued_count = len(model_job_ids)
-                if model_job_ids:
-                    completed, failed = await self._wait_for_model_jobs(
-                        model_job_ids, status, model_name
-                    )
-                    total_videos += completed
-                    total_failed += failed
-                total_failed += model_errors
-                await self._edit_model_status(status, 
-                    f"{'🛑' if self._model_run_stop.is_set() else '✅'} **MODEL FINISHED · {model_index}/{len(models)}**\n"
-                    f"👤 {model_name}\n"
-                    f"📚 Pages scanned: {page_count} · Videos found: {len(seen_videos)}\n"
-                    f"📥 Jobs tracked: {queued_count} · ❌ Model errors: {model_errors}\n"
-                    f"📊 Completed uploads: {total_videos} · Total errors: {total_failed}"
-                )
-                if self._model_run_stop.is_set():
-                    break
-
-            ending = "Stopped after current model." if self._model_run_stop.is_set() else "All discovered models processed."
-            await self._edit_model_status(status, 
-                f"🏁 **{site.upper()} RANDOM-MODEL RUN FINISHED**\n"
-                f"👥 Models processed: {total_models}/{len(models)}\n"
-                f"✅ Completed uploads: {total_videos}\n"
-                f"❌ Failed or skipped: {total_failed}\n"
-                f"ℹ️ {ending}"
-            )
+            if self._model_run_stop.is_set():
+                stats["phase"] = "Stopped"
+            elif stats.get("directory_error") or stats.get("directory_limited"):
+                stats["phase"] = "Partial"
+            else:
+                stats["phase"] = "Finished"
         except asyncio.CancelledError:
+            stats["phase"] = "Cancelled"
+            if stats.get("model", {}).get("phase") in {"Opening", "Scanning", "Resolving"}:
+                stats["model"]["phase"] = "Cancelled"
             raise
         except Exception as exc:
+            stats["phase"] = "Failed"
+            stats["error"] = type(exc).__name__
             log.exception("Random model run failed for %s", site)
-            if status is not None:
-                await self._edit_model_status(status, f"❌ Random-model run failed: {type(exc).__name__}: {str(exc)[:350]}")
         finally:
             self._model_run_stop.clear()
 
