@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from missav.core.telegram_guard import background_requests
+
 log = logging.getLogger(__name__)
 BACKUP_MARKER = "MISSAV_DB_BACKUP|1|"
 BACKUP_PREFIX = "missav-backup-"
@@ -168,6 +170,9 @@ class TelegramBackupManager:
         self.retention = max(2, retention)
         self._lock = asyncio.Lock()
         self._stop = asyncio.Event()
+        self.restore_status = "not_attempted"
+        channel_key = hashlib.sha256(str(channel_id).encode()).hexdigest()[:16]
+        self._fingerprint_path = self.backup_dir / f".backup-{channel_key}.sha256"
 
     async def _get_pinned_message(self):
         chat = await self.app.get_chat(self.channel_id)
@@ -187,60 +192,69 @@ class TelegramBackupManager:
                 return values
         return []
 
+    @staticmethod
+    def _fingerprint(archive_path: Path) -> str:
+        with zipfile.ZipFile(archive_path) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+        return hashlib.sha256(json.dumps(manifest["files"], sort_keys=True).encode()).hexdigest()
+
+    def _remember_fingerprint(self, fingerprint: str) -> None:
+        try:
+            self.backup_dir.mkdir(parents=True, exist_ok=True)
+            temporary = self._fingerprint_path.with_suffix(".tmp")
+            temporary.write_text(fingerprint, encoding="utf-8")
+            os.replace(temporary, self._fingerprint_path)
+        except OSError:
+            log.warning("Could not save Telegram backup fingerprint", exc_info=True)
+
     async def restore_latest(self) -> bool:
-        """Restore the newest valid backup, falling back through retained message IDs."""
+        """Try the pinned snapshot first; fetch older snapshots only on failure."""
+        self.restore_status = "failed"
         try:
             _chat, pinned = await self._get_pinned_message()
-            if pinned is None:
+            if pinned is None or getattr(pinned, "empty", False):
+                self.restore_status = "missing"
                 log.info("No pinned Missav backup found in Telegram storage channel")
                 return False
 
-            candidates = [pinned]
             caption = getattr(pinned, "caption", None) or ""
-            if caption.startswith(BACKUP_MARKER):
-                for message_id in self._history_ids(caption):
-                    if message_id == getattr(pinned, "id", None):
-                        continue
-                    try:
-                        older = await self.app.get_messages(self.channel_id, message_id)
-                    except Exception:
-                        log.exception("Could not fetch retained backup message %s", message_id)
-                        continue
-                    if older is not None:
-                        candidates.append(older)
-
+            if not caption.startswith(BACKUP_MARKER):
+                self.restore_status = "missing"
+                return False
+            candidate_ids = [None, *dict.fromkeys(self._history_ids(caption))]
             self.backup_dir.mkdir(parents=True, exist_ok=True)
-            for message in candidates:
-                caption = getattr(message, "caption", None) or ""
-                if (
-                    not caption.startswith(BACKUP_MARKER)
-                    or getattr(message, "document", None) is None
-                ):
+            for message_id in candidate_ids:
+                if message_id == getattr(pinned, "id", None):
                     continue
-                downloaded = await self.app.download_media(
-                    message,
-                    file_name=str(self.backup_dir / f"restore-{message.id}.zip"),
-                )
-                if not downloaded:
-                    continue
+                downloaded = None
                 try:
+                    message = pinned if message_id is None else await self.app.get_messages(
+                        self.channel_id, message_id
+                    )
+                    if message is None:
+                        continue
+                    if not (getattr(message, "caption", "") or "").startswith(BACKUP_MARKER):
+                        continue
+                    if getattr(message, "document", None) is None:
+                        continue
+                    downloaded = await self.app.download_media(
+                        message, file_name=str(self.backup_dir / f"restore-{message.id}.zip"),
+                    )
+                    if not downloaded:
+                        continue
                     result = await asyncio.to_thread(
-                        restore_backup_archive,
-                        downloaded,
-                        self.database_path,
-                        self.settings_path,
+                        restore_backup_archive, downloaded, self.database_path, self.settings_path,
                     )
-                    log.info(
-                        "Restored Telegram backup message_id=%s created_at=%s settings=%s",
-                        message.id,
-                        result["created_at"],
-                        result["settings_restored"],
-                    )
+                    self._remember_fingerprint(await asyncio.to_thread(self._fingerprint, Path(downloaded)))
+                    self.restore_status = "restored"
+                    log.info("Restored Telegram backup message_id=%s created_at=%s",
+                             message.id, result["created_at"])
                     return True
                 except Exception:
-                    log.exception("Retained backup message %s failed validation", message.id)
+                    log.exception("Retained backup message %s failed", message_id)
                 finally:
-                    Path(downloaded).unlink(missing_ok=True)
+                    if downloaded:
+                        Path(downloaded).unlink(missing_ok=True)
             log.warning("No valid Missav backup found in the retained Telegram backups")
             return False
         except Exception:
@@ -248,26 +262,31 @@ class TelegramBackupManager:
             return False
 
     async def backup_now(self) -> bool:
+        with background_requests():
+            return await self._backup_now()
+
+    async def _backup_now(self) -> bool:
         async with self._lock:
             archive_path: Path | None = None
             try:
+                archive_path = await asyncio.to_thread(
+                    create_backup_archive, self.database_path, self.settings_path, self.backup_dir,
+                )
+                fingerprint = await asyncio.to_thread(self._fingerprint, archive_path)
+                try:
+                    previous_fingerprint = self._fingerprint_path.read_text(encoding="utf-8")
+                except OSError:
+                    previous_fingerprint = ""
+                if fingerprint == previous_fingerprint:
+                    log.debug("Telegram backup unchanged; skipping network requests")
+                    return True
                 _chat, previous = await self._get_pinned_message()
                 previous_caption = getattr(previous, "caption", None) or ""
-                previous_ids = (
-                    self._history_ids(previous_caption)
-                    if previous_caption.startswith(BACKUP_MARKER)
-                    else []
-                )
+                previous_ids = self._history_ids(previous_caption) if previous_caption.startswith(BACKUP_MARKER) else []
                 if previous is not None and previous_caption.startswith(BACKUP_MARKER):
                     previous_ids.insert(0, previous.id)
                 previous_ids = list(dict.fromkeys(previous_ids))
 
-                archive_path = await asyncio.to_thread(
-                    create_backup_archive,
-                    self.database_path,
-                    self.settings_path,
-                    self.backup_dir,
-                )
                 timestamp = datetime.now(UTC).isoformat(timespec="seconds")
                 message = await self.app.send_document(
                     chat_id=self.channel_id,
@@ -302,6 +321,7 @@ class TelegramBackupManager:
                     message.id,
                     len(retained_ids),
                 )
+                self._remember_fingerprint(fingerprint)
                 await asyncio.to_thread(self._prune_local_archives)
                 return True
             except Exception:

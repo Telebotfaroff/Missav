@@ -25,6 +25,7 @@ from missav.core.model_discovery import extract_model_profiles
 from missav.core.models import SearchPage, Video, VideoQuality
 from missav.core.registry import SiteRegistry
 from missav.core.telegram_backup import TelegramBackupManager
+from missav.core.telegram_guard import TelegramGuard, flood_seconds
 from missav.sites.neporn.adapter import NepornAdapter
 from missav.sites.oneporn.adapter import OnePornAdapter
 
@@ -68,6 +69,10 @@ class MediaBot:
         self._batch_limits: dict[str, int | None] = {}
         self._pending_batch_counts: dict[int, str] = {}
         self._pending_searches: dict[str, tuple[int, str]] = {}
+        self._local_db_existed = (self.download_dir / "jobs.sqlite3").is_file()
+        self._restore_pending_path = self.download_dir / ".telegram-restore-pending"
+        if backup_chat_id is not None and not self._local_db_existed:
+            self._restore_pending_path.touch()
         self.job_store = JobStore(self.download_dir / "jobs.sqlite3")
         self._telegram_notification_lock = asyncio.Lock()
         self._telegram_notification_last = 0.0
@@ -107,12 +112,16 @@ class MediaBot:
             if backup_chat_id is not None
             else None
         )
+        session_dir = Path(os.getenv("TELEGRAM_SESSION_DIR") or ".").expanduser().resolve()
+        self._telegram_guard = TelegramGuard(session_dir, bot_token)
         self.app = Client(
             "missav-bot",
             api_id=api_id,
             api_hash=api_hash,
             bot_token=bot_token,
             workers=16,
+            workdir=str(session_dir),
+            sleep_threshold=0,
         )
         self._install_telegram_notification_guard()
         if self.backup_manager is not None:
@@ -120,22 +129,8 @@ class MediaBot:
         self._register_handlers()
 
     def _install_telegram_notification_guard(self) -> None:
-        """Serialize text API calls without imposing a delivery-wide cooldown."""
-        for method_name in ("send_message", "send_photo", "edit_message_text", "edit_message_caption"):
-            original = getattr(self.app, method_name)
-
-            async def guarded(*args, _original=original, _name=method_name, **kwargs):
-                async with self._telegram_notification_lock:
-                    try:
-                        result = await _original(*args, **kwargs)
-                    except Exception as exc:
-                        if type(exc).__name__ == "FloodWait":
-                            self._record_telegram_flood_wait(exc, action=_name)
-                        raise
-                    self._telegram_notification_last = time.monotonic()
-                    return result
-
-            setattr(self.app, method_name, guarded)
+        """Apply shared admission and FloodWait handling to Telegram RPCs."""
+        self._telegram_guard.install(self.app)
 
     async def _send_video_with_bot_client(self, **kwargs):
         """Upload through the already-authorized bot client.
@@ -2233,7 +2228,9 @@ class MediaBot:
                                 photo=filenext_thumb_arg,
                                 caption=link_caption,
                             )
-                        except Exception:  # noqa: BLE001 - fall back to a text link if photo posting fails
+                        except Exception as exc:  # noqa: BLE001
+                            if flood_seconds(exc) is not None:
+                                raise
                             await self.app.send_message(
                                 chat_id=file_next_chat_id,
                                 text=link_caption,
@@ -2658,12 +2655,16 @@ class MediaBot:
         return added, duplicates, errors, cursor, False
 
     async def run(self) -> None:
+        with self._telegram_guard.single_instance():
+            await self._run_locked()
+
+    async def _run_locked(self) -> None:
         started = False
         try:
-            await self.app.start()
+            await self._telegram_guard.start(self.app)
             started = True
             try:
-                await self.app.set_bot_commands([
+                commands = [
                     BotCommand("start", "Open the main menu"),
                     BotCommand("help", "Show bot help"),
                     BotCommand("commands", "List all bot commands"),
@@ -2672,8 +2673,8 @@ class MediaBot:
                     BotCommand("upload", "Configure Telegram/FileNext/Both delivery"),
                     BotCommand("notifications", "View manual-only notification settings"),
                     BotCommand("queue", "View live download monitor"),
-                BotCommand("status", "View current download progress"),
-                BotCommand("speed", "View current transfer speed"),
+                    BotCommand("status", "View current download progress"),
+                    BotCommand("speed", "View current transfer speed"),
                     BotCommand("watch", "Save a page: /watch URL"),
                     BotCommand("watches", "List saved pages"),
                     BotCommand("unwatch", "Remove a page: /unwatch ID"),
@@ -2683,13 +2684,28 @@ class MediaBot:
                     BotCommand("dlstop", "Stop the current model run"),
                     BotCommand("cancel", "Owner: cancel all active and queued jobs"),
                     BotCommand("cancelall", "Alias for /cancel"),
-                ])
-                log.info("Telegram command menu registered")
+                ]
+                if self._telegram_guard.commands_changed(commands):
+                    await self.app.set_bot_commands(commands)
+                    self._telegram_guard.remember_commands(commands)
+                    log.info("Telegram command menu registered")
             except Exception:
                 log.exception("Could not register Telegram command menu")
             if self.backup_manager is not None:
                 # Restore before recovering jobs or starting any worker/scanner.
-                restored = await self.backup_manager.restore_latest()
+                restore_requested = os.getenv("TELEGRAM_RESTORE_ON_START", "").lower() in {"1", "true", "yes"}
+                restored = False
+                if not self._local_db_existed or restore_requested:
+                    self._restore_pending_path.touch()
+                    restored = await self.backup_manager.restore_latest()
+                    if self.backup_manager.restore_status == "failed":
+                        log.warning("Restore unavailable; Telegram backups disabled for this run to protect the remote snapshot")
+                        self.backup_manager = None
+                    else:
+                        self._restore_pending_path.unlink(missing_ok=True)
+                elif self._restore_pending_path.exists():
+                    log.warning("Previous restore unresolved; set TELEGRAM_RESTORE_ON_START=true to retry before enabling backups")
+                    self.backup_manager = None
                 if restored:
                     # Apply any schema migrations introduced after the restored snapshot.
                     await asyncio.to_thread(self.job_store._initialize)
@@ -2708,9 +2724,7 @@ class MediaBot:
                 name="missav-auto-scanner",
             )
             if self.backup_manager is not None:
-                # Seed Telegram storage only when startup did not restore an existing snapshot.
-                if not restored:
-                    await self.backup_manager.backup_now()
+                # Run periodic backups in the background, not on the startup path.
                 self._backup_task = asyncio.create_task(
                     self.backup_manager.run(),
                     name="missav-telegram-backup",
@@ -2744,8 +2758,11 @@ class MediaBot:
                     await self._backup_task
                 except asyncio.CancelledError:
                     pass
-            if started and self.backup_manager is not None:
-                await self.backup_manager.backup_now()
+            if started and self.backup_manager is not None and not self._telegram_guard.remaining():
+                try:
+                    await asyncio.wait_for(self.backup_manager.backup_now(), timeout=10)
+                except TimeoutError:
+                    log.warning("Shutdown Telegram backup timed out; local state retained")
             if started:
                 await self.app.stop()
             await self.http.aclose()

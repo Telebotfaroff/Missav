@@ -128,3 +128,28 @@ the Botnext runtime must provide those executables for video delivery features. 
 ## Google Colab
 
 Open the notebook directly in Colab using the [Open in Google Colab](https://colab.research.google.com/github/Telebotfaroff/Missav/blob/main/notebooks/Run_Media_Bot_Colab.ipynb) link above, or open [`notebooks/Run_Media_Bot_Colab.ipynb`](notebooks/Run_Media_Bot_Colab.ipynb) manually. Run the setup cells once to clone `main`, install dependencies and enter Telegram credentials privately. Start the bot with the **Start bot** cell. To fetch the newest code later, run **Update bot from GitHub**; it pulls the latest `main`, updates the installed package and restarts only the bot process. Your Colab runtime and credentials stay in place, and downloaded files plus the SQLite job queue in `/content/missav-downloads` are preserved across bot-process restarts. To preserve the SQLite queue, saved-page watchlist and site preferences across a full runtime reset, enter a private backup channel ID in the credentials cell. The bot restores from that channel at startup and publishes backups every 10 minutes. The backup channel must be private, with the bot added as an administrator allowed to post and pin messages. You do not need to restart the Colab runtime. Keep the runtime connected while the bot is running; Colab is not an always-on host. Credentials are not saved in the notebook.
+
+### Telegram FloodWait and deployment
+
+Run only one instance for each bot token. On a persistent VPS or BotNext volume,
+set `TELEGRAM_SESSION_DIR` to an absolute directory on that volume and retain
+the existing `missav-bot.session` file there (move it only when the bot is
+stopped). If unset, the current working directory is used, matching the old
+session location. Keep the session private; never commit it.
+
+The bot records Telegram FloodWait deadlines in that directory and waits
+for the full requested duration before further guarded requests. Do not repeatedly
+restart to clear a FloodWait. The single-instance lock protects processes sharing
+the same filesystem/session directory; use one replica across different hosts.
+Use a separate session directory for each different bot token.
+A fresh ephemeral deployment cannot retain authorization or cooldown state
+unless its session directory is mounted persistently.
+
+Command registration is cached locally. Telegram backup restoration is attempted
+automatically only if the local SQLite database was absent at startup; set
+`TELEGRAM_RESTORE_ON_START=true` to request an explicit restore over local state.
+Backups are periodic and unchanged snapshots skip Telegram requests.
+
+If a restore fails, remote backup writes stay disabled across restarts until
+you explicitly retry the restore; this avoids replacing an existing remote
+snapshot with an empty or incomplete local database.

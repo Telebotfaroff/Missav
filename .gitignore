@@ -12,3 +12,10 @@ logs/
 audit-output/
 dist/
 build/
+
+# Telegram authorization and local rate-limit state must never enter Git.
+*.session
+*.session-*
+.telegram-*.json
+.telegram-*.tmp
+.telegram-*.lock
