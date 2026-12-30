@@ -42,7 +42,7 @@ def _transfer_lines(job, transfer, *, progress=True):
     return lines
 
 
-def render_transfer_center(*, counts, transfers, queued, worker_online, notice=None):
+def render_transfer_center(*, counts, transfers, queued, worker_online, notice=None, batch_stats=None):
     lines = [
         "⚡ **MISSAV · TRANSFER CENTER**",
         "━━━━━━━━━━━━━━━━━━━━",
@@ -52,6 +52,16 @@ def render_transfer_center(*, counts, transfers, queued, worker_online, notice=N
     ]
     if notice:
         lines.extend(["", f"📌 {_safe(notice, 220)}"])
+
+    if batch_stats:
+        lines.extend([
+            "━━━━━━━━━━━━━━━━━━━━", "🕷 **COLLECTION CRAWLER**",
+            f"📍 {_safe(batch_stats.get('phase'))} · Pages: **{batch_stats.get('pages', 0)}**",
+            f"🔎 Discovered: **{batch_stats.get('discovered', 0)}** · Added: **{batch_stats.get('queued', 0)}**",
+            f"♻️ Skipped: {batch_stats.get('duplicates', 0) + batch_stats.get('repeated', 0)} · Errors: {batch_stats.get('errors', 0)}",
+        ])
+        if batch_stats.get("scan_error"):
+            lines.append(f"⚠️ Pagination stopped: {_safe(batch_stats['scan_error'])}")
 
     if counts.get("running") and not transfers:
         lines.append("⚙️ Active job is preparing or retrying.")

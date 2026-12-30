@@ -27,6 +27,7 @@ from missav.core.registry import SiteRegistry
 from missav.core.telegram_backup import TelegramBackupManager
 from missav.core.telegram_guard import TelegramGuard, flood_seconds
 from missav.core.transfer_dashboard import render_transfer_center
+from missav.core.collection_stream import stream_collection
 from missav.sites.neporn.adapter import NepornAdapter
 from missav.sites.oneporn.adapter import OnePornAdapter
 
@@ -82,6 +83,9 @@ class MediaBot:
         self._queue_wakeup = asyncio.Event()
         self._queue_claim_lock = asyncio.Lock()
         self._batch_runs: dict[str, dict] = {}
+        self._batch_producer_tasks: set[asyncio.Task] = set()
+        self._batch_scan_status: dict[str, dict] = {}
+        self._batch_first_details: dict[str, Video] = {}
         self._scanner_wakeup = asyncio.Event()
         self._queue_worker_task: asyncio.Task | None = None
         self._active_job_id: int | None = None
@@ -485,7 +489,7 @@ class MediaBot:
             await message.edit_text(text, disable_web_page_preview=True)
         else:
             await message.reply_text(text, disable_web_page_preview=True)
-    async def _manual_transfer_snapshot(self, *, notice: str | None = None) -> str:
+    async def _manual_transfer_snapshot(self, *, notice: str | None = None, chat_id=None) -> str:
         counts = await asyncio.to_thread(self.job_store.counts)
         queued = await asyncio.to_thread(self.job_store.list_jobs, status="queued", limit=3)
         return render_transfer_center(
@@ -494,11 +498,12 @@ class MediaBot:
             queued=[{"id": job.id, "title": job.payload.get("video", {}).get("title") or job.source} for job in queued],
             worker_online=bool(self._queue_worker_task and not self._queue_worker_task.done()),
             notice=notice,
+            batch_stats=getattr(self, "_batch_scan_status", {}).get(str(chat_id)),
         )
 
     async def _show_manual_transfer(self, message, *, edit: bool = False, notice: str | None = None):
         """Only called for an explicit command, refresh or queue submission."""
-        text = await self._manual_transfer_snapshot(notice=notice)
+        text = await self._manual_transfer_snapshot(notice=notice, chat_id=message.chat.id)
         markup = self._queue_dashboard_markup()
         if edit:
             try:
@@ -588,6 +593,7 @@ class MediaBot:
             self._pending_upload_channel.discard(message.from_user.id)
 
             # Stop producers first so they cannot enqueue more jobs during cancellation.
+            await self._stop_batch_producers()
             await asyncio.to_thread(self.job_store.set_automation_enabled, False)
             if self._model_run_task and not self._model_run_task.done():
                 self._model_run_task.cancel()
@@ -607,6 +613,7 @@ class MediaBot:
                 )
 
             cancelled = await asyncio.to_thread(self.job_store.cancel_active_jobs)
+            self._batch_runs.clear()
             active_id = self._active_job_id
             if active_id is not None and self._queue_worker_task and not self._queue_worker_task.done():
                 self._cancel_current_job = True
@@ -620,6 +627,7 @@ class MediaBot:
                 "🛑 **GLOBAL DOWNLOAD CANCELLATION**\n"
                 f"🚫 Queue jobs cancelled: {cancelled}\n"
                 f"⚙️ Active transfer: {'interrupted' if active_id is not None else 'none'}\n"
+                "🕷 Batch crawlers stopped.\n"
                 "🤖 Random-model run stopped.\n"
                 "⏸ Automatic scanning paused.\n\n"
                 "Completed uploads and history were kept. Use /auto on to resume automatic scanning."
@@ -1009,11 +1017,17 @@ class MediaBot:
                 if not pending_page:
                     self._pending_batch_counts.pop(message.from_user.id, None)
                     return await message.reply_text("That batch expired. Send the source page URL again.")
-                maximum = len(pending_page.items)
-                if not text.isdigit() or not 1 <= int(text) <= maximum:
-                    return await message.reply_text(f"Send a number from 1 to {maximum}.")
+                maximum = None if pending_page.next_url else len(pending_page.items)
+                try:
+                    requested = int(text)
+                except ValueError:
+                    requested = 0
+                if requested < 1 or (maximum is not None and requested > maximum):
+                    return await message.reply_text(
+                        "Send a positive number." if maximum is None else f"Send a number from 1 to {maximum}."
+                    )
                 self._pending_batch_counts.pop(message.from_user.id, None)
-                self._batch_limits[pending_token] = int(text)
+                self._batch_limits[pending_token] = requested
                 return await message.reply_text(
                     f"✅ Custom batch size set to {text} videos.",
                     reply_markup=InlineKeyboardMarkup([[
@@ -1103,11 +1117,11 @@ class MediaBot:
             page = self._pages.get(token)
             if not page:
                 return await query.answer("This batch expired.", show_alert=True)
-            limit = min(int(raw_limit), len(page.items))
+            limit = int(raw_limit) if page.next_url else min(int(raw_limit), len(page.items))
             self._batch_limits[token] = limit
             await query.answer(f"Selected first {limit} videos.")
             await query.message.reply_text(
-                f"📦 Ready to process the first {limit} of {len(page.items)} videos.",
+                f"📦 Ready to process the first {limit} distinct videos, following pages as needed.",
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton(
                         f"⬇️ Continue with {limit} videos",
@@ -1125,11 +1139,13 @@ class MediaBot:
                 return await query.answer("This batch expired.", show_alert=True)
             self._pending_batch_counts[query.from_user.id] = token
             await query.answer()
+            page = self._pages[token]
             await query.message.reply_text(
-                f"🔢 Send the number of videos to download (1–{len(self._pages[token].items)})."
+                "🔢 Send the number of videos to download." if page.next_url else
+                f"🔢 Send the number of videos to download (1–{len(page.items)})."
             )
 
-        @self.app.on_callback_query(filters.regex(r"^batch:"))
+        @self.app.on_callback_query(filters.regex(r"^(batch|batchallqual):"))
         async def batch_callback(_client, query):
             if not self._allowed(query.from_user.id):
                 return await query.answer("Access denied.", show_alert=True)
@@ -1138,29 +1154,36 @@ class MediaBot:
             page = self._pages.get(token)
             if not page:
                 return await query.message.reply_text("This batch expired. Send the page URL again.")
-            try:
-                first = await self.registry.get(page.items[0].site).get_video(page.items[0].url)
-                labels = tuple(dict.fromkeys(q.label for q in first.qualities))
-                self._batch_qualities[token] = labels
-                buttons = [[InlineKeyboardButton(
-                    "⭐ Best available for each video",
-                    callback_data=f"batchrun:{token}:best",
-                )]]
-                for index, label in enumerate(labels[:6]):
-                    buttons.append([InlineKeyboardButton(
-                        f"⬇️ {label} (fallback if unavailable)",
-                        callback_data=f"batchrun:{token}:{index}",
-                    )])
-                if not labels:
-                    return await query.message.reply_text("No downloadable quality found on the first video.")
-                await query.message.reply_text(
-                    f"📦 **Batch quality**\n{len(page.items)} videos detected. "
-                    "Choose a preferred quality; videos without it use their best available quality.",
-                    reply_markup=InlineKeyboardMarkup(buttons),
-                )
-            except Exception as exc:
-                log.exception("Batch quality discovery failed")
-                await query.message.reply_text(f"Could not inspect batch qualities: {exc}")
+            if query.data.startswith("batchallqual:"):
+                self._batch_limits[token] = None
+            labels = ()
+            if page.items:
+                try:
+                    first = self._batch_first_details.get(token)
+                    if first is None:
+                        first = await self.registry.get(page.items[0].site).get_video(page.items[0].url)
+                        if first.qualities:
+                            self._batch_first_details[token] = first
+                    labels = tuple(dict.fromkeys(q.label for q in first.qualities))
+                except Exception:
+                    log.warning("Initial quality probe failed; best-available selection remains usable", exc_info=True)
+            self._batch_qualities[token] = labels
+            buttons = [[InlineKeyboardButton(
+                "⭐ Best available for each video",
+                callback_data=f"batchrun:{token}:best",
+            )]]
+            for index, label in enumerate(labels[:6]):
+                buttons.append([InlineKeyboardButton(
+                    f"⬇️ {label} (fallback if unavailable)",
+                    callback_data=f"batchrun:{token}:{index}",
+                )])
+            count = self._batch_limits.get(token)
+            requested = f"First {count}" if count is not None else "All available"
+            await query.message.reply_text(
+                f"📦 **Batch quality**\n{requested} · remaining pages are scanned after you start. "
+                "Choose a preferred quality or best available.",
+                reply_markup=InlineKeyboardMarkup(buttons),
+            )
 
         @self.app.on_callback_query(filters.regex(r"^batchrun:"))
         async def batch_run_callback(_client, query):
@@ -1171,9 +1194,18 @@ class MediaBot:
             page = self._pages.get(token)
             if not page:
                 return await query.message.reply_text("This batch expired. Send the page URL again.")
-            labels = self._batch_qualities.get(token, ())
+            if not self._has_delivery_destination():
+                return await query.message.reply_text("⚙️ Configure delivery in /upload before starting a batch.")
+            labels = self._batch_qualities.pop(token, ())
             preferred = labels[int(choice)] if choice != "best" and choice.isdigit() and int(choice) < len(labels) else None
-            await self._run_batch(query.message, page, preferred, self._batch_limits.get(token))
+            page = self._pages.pop(token, None)
+            if page is None:
+                return
+            limit = self._batch_limits.pop(token, None)
+            if choice == "allbest":
+                limit = None
+            cached_first = self._batch_first_details.pop(token, None)
+            await self._run_batch(query.message, page, preferred, limit, cached_first=cached_first)
 
     async def _handle_search(self, message, query: str) -> None:
         if not query:
@@ -1256,52 +1288,18 @@ class MediaBot:
             listing_type = "collection"
         else:
             listing_type = "listing"
-        status = await message.reply_text(
-            f"🔍 Scanning {site} {listing_type} page · following pagination…"
-        )
         try:
-            collected = []
-            seen_urls = set()
-            seen_pages = set()
-            next_url = url
-            remaining_url = None
-            page_number = 0
-            max_pages = 30 if site == "1porn" else 10
-            for page_number in range(1, max_pages + 1):
-                if next_url in seen_pages:
-                    remaining_url = None
-                    break
-                seen_pages.add(next_url)
-                page = await adapter.list_page(next_url)
-                for video in page.items:
-                    if video.url not in seen_urls:
-                        seen_urls.add(video.url)
-                        collected.append(video)
-                if not page.next_url:
-                    remaining_url = None
-                    break
-                next_url = page.next_url
-                remaining_url = next_url
-                await self._edit_telegram_status(status, 
-                    f"🔍 Scanning {site} {listing_type} · page {page_number}/{max_pages}\n"
-                    f"Videos discovered: {len(collected)}"
-                )
-            if not collected:
-                return await self._edit_telegram_status(status, 
-                    "No video entries found. The page layout may need a site-specific parser."
-                )
-            page = SearchPage(
-                site=site,
-                query=url,
-                items=tuple(collected),
-                has_next=remaining_url is not None,
-                next_url=remaining_url,
-            )
+            first = await adapter.list_page(url)
+            if not first.items and not first.next_url:
+                return await message.reply_text("No entries found on this page.")
+            page = SearchPage(site=site, query=url, items=first.items,
+                              page=first.page, has_next=bool(first.next_url), next_url=first.next_url)
             token = uuid.uuid4().hex[:10]
             self._pages[token] = page
             self._batch_limits[token] = None
             buttons = [
-                [InlineKeyboardButton("⬇️ Download all videos", callback_data=f"batch:{token}")],
+                [InlineKeyboardButton("⚡ Download all · Best quality", callback_data=f"batchrun:{token}:allbest")],
+                [InlineKeyboardButton("🎞 All · Choose quality", callback_data=f"batchallqual:{token}")],
                 [
                     InlineKeyboardButton("First 5", callback_data=f"batchlimit:{token}:5"),
                     InlineKeyboardButton("First 10", callback_data=f"batchlimit:{token}:10"),
@@ -1316,108 +1314,105 @@ class MediaBot:
                 video_token = uuid.uuid4().hex[:10]
                 self._videos[video_token] = video
                 buttons.append([InlineKeyboardButton(
-                    f"{video.site.upper()} · {video.title[:42]}",
-                    callback_data=f"video:{video_token}",
+                    f"{video.site.upper()} · {video.title[:42]}", callback_data=f"video:{video_token}",
                 )])
-            suffix = "\nMore pages remain; send the next-page URL to continue." if page.has_next else ""
-            await self._edit_telegram_status(status, 
-                f"📚 **{listing_type.title()} scan complete**\nSite: {site}\n"
-                f"Pages scanned: {page_number}\nVideos found: {len(page.items)}"
-                f"{suffix}\nChoose how many videos to download, or open an individual video:",
+            more = "More pages available; total not yet known." if page.next_url else "No additional pages reported."
+            await message.reply_text(
+                f"📚 **{listing_type.title()} · READY**\n"
+                f"First page: {len(page.items)} entries\n{more}\n\n"
+                "Choose a batch size. Downloads start as entries are resolved; remaining pages scan in the background.",
                 reply_markup=InlineKeyboardMarkup(buttons),
             )
         except Exception as exc:
             log.exception("URL listing failed")
-            await self._edit_telegram_status(status, f"❌ Could not scan this page: {exc}")
+            await message.reply_text(f"❌ Could not open first page: {type(exc).__name__}")
 
     async def _run_batch(
-        self,
-        message,
-        page: SearchPage,
-        preferred_quality: str | None = None,
-        limit: int | None = None,
+        self, message, page: SearchPage, preferred_quality: str | None = None,
+        limit: int | None = None, *, cached_first: Video | None = None,
     ) -> None:
-        if limit is not None:
-            page = SearchPage(
-                site=page.site,
-                query=page.query,
-                items=page.items[:limit],
-                page=page.page,
-                has_next=page.has_next,
-                next_url=page.next_url,
-            )
         if not self._has_delivery_destination():
-            await message.reply_text("⚙️ Configure the selected upload destination in /upload before starting a batch.")
+            await message.reply_text("⚙️ Configure delivery in /upload before starting a batch.")
             return
-
-        # Show a single snapshot for the explicit batch request, not one per item.
+        if self._queue_worker_shutdown:
+            return
+        batch_id = uuid.uuid4().hex
+        chat_id = message.chat.id
+        stats = {"phase": "Starting", "pages": 0, "discovered": 0, "queued": 0,
+                 "duplicates": 0, "repeated": 0, "errors": 0, "scan_error": ""}
+        self._batch_scan_status[str(chat_id)] = stats
+        batch = {"total": 0, "completed": 0, "failed": 0, "current": None,
+                 "duplicates": 0, "queue_errors": 0, "producer_done": False}
+        self._batch_runs[batch_id] = batch
+        task = asyncio.create_task(
+            self._produce_batch(page, preferred_quality, limit, chat_id, batch_id, batch, stats, cached_first),
+            name=f"missav-batch-{batch_id}",
+        )
+        self._batch_producer_tasks.add(task)
+        task.add_done_callback(self._batch_producer_tasks.discard)
+        task.add_done_callback(self._consume_model_task_result)
         try:
-            status = await self._show_manual_transfer(
-                message, edit=True, notice=f"Batch requested · {len(page.items)} items. Refresh for current queue."
+            requested = f"first {limit}" if limit is not None else "all available"
+            await self._show_manual_transfer(
+                message, edit=True, notice=f"Batch started · {requested}. Refresh for crawler progress."
             )
         except Exception:
             log.warning("Could not show requested batch dashboard; queueing continues", exc_info=True)
-            status = None
-        batch_id = uuid.uuid4().hex
-        batch = {
-            "status": status,
-            "total": 0,
-            "completed": 0,
-            "failed": 0,
-            "current": None,
-            "duplicates": 0,
-            "queue_errors": 0,
-            "producer_done": False,
-        }
-        self._batch_runs[batch_id] = batch
-        semaphore = asyncio.Semaphore(
-            max(1, min(12, int(os.getenv("METADATA_RESOLVER_WORKERS", "4"))))
-        )
-        counter_lock = asyncio.Lock()
 
-        async def resolve_one(video: Video) -> None:
-            try:
-                async with semaphore:
-                    detail = await self.registry.get(video.site).get_video(video.url)
-                if not detail.qualities:
-                    async with counter_lock:
-                        batch["queue_errors"] += 1
-                    return
-                quality = next(
-                    (
-                        item for item in detail.qualities
-                        if preferred_quality
-                        and item.label.casefold() == preferred_quality.casefold()
-                    ),
-                    detail.qualities[0],
-                )
-                # Keep the claim lock only around the short enqueue + counter
-                # update. The network metadata request above never blocks the
-                # download worker.
-                async with self._queue_claim_lock:
-                    _job, created = await self._enqueue_job(
-                        detail,
-                        quality,
-                        chat_id=message.chat.id,
-                        batch_id=batch_id,
-                    )
-                    if created:
-                        batch["total"] += 1
-                    else:
-                        batch["duplicates"] += 1
-            except Exception:
-                async with counter_lock:
-                    batch["queue_errors"] += 1
-                log.exception("Could not queue batch item: %s", video.url)
+    async def _produce_batch(self, page, preferred_quality, limit, chat_id,
+                             batch_id, batch, stats, cached_first):
+        try:
+            workers = max(1, min(12, int(os.getenv("METADATA_RESOLVER_WORKERS", "4"))))
+        except ValueError:
+            workers = 4
 
-        await self._update_queue_dashboard(
-            message.chat.id,
-            download=f"Resolving {len(page.items)} video links; downloads start as each link is ready."
-        )
-        await asyncio.gather(*(resolve_one(video) for video in page.items))
-        batch["producer_done"] = True
-        await self._edit_batch_status(batch)
-        self._queue_wakeup.set()
+        async def process_item(video):
+            detail = cached_first if cached_first is not None and page.items and video.url == page.items[0].url else (
+                await self.registry.get(video.site).get_video(video.url)
+            )
+            if not detail.qualities:
+                raise ValueError("No available quality")
+            best = max(detail.qualities, key=self._quality_rank)
+            quality = next((item for item in detail.qualities
+                            if preferred_quality and item.label.casefold() == preferred_quality.casefold()), best)
+            async with self._queue_claim_lock:
+                # Wait for an in-flight SQLite insert to finish on cancellation
+                # before /cancel marks queued jobs; no late inserts after cancel.
+                insert = asyncio.create_task(self._enqueue_job(
+                    detail, quality, chat_id=chat_id, batch_id=batch_id,
+                ))
+                try:
+                    _job, created = await asyncio.shield(insert)
+                except asyncio.CancelledError:
+                    await insert
+                    raise
+                if created:
+                    batch["total"] += 1
+                else:
+                    batch["duplicates"] += 1
+                return created
+
+        try:
+            await stream_collection(
+                page, self.registry.get(page.site).list_page, process_item,
+                root_url=page.query, limit=limit, workers=workers, stats=stats,
+            )
+        finally:
+            batch["queue_errors"] = stats.get("errors", 0)
+            batch["producer_done"] = True
+            await self._edit_batch_status(batch)
+            self._queue_wakeup.set()
+            log.info("Collection producer ended: %s", stats)
+
+    async def _stop_batch_producers(self) -> None:
+        tasks = list(self._batch_producer_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for stats in self._batch_scan_status.values():
+            if stats.get("phase") in {"Starting", "Scanning", "Resolving"}:
+                stats["phase"] = "Cancelled"
 
     @staticmethod
     def _video_payload(video: Video, quality: VideoQuality) -> dict:
@@ -1892,44 +1887,8 @@ class MediaBot:
             self._active_job_id = None
             raise
     async def _edit_batch_status(self, batch: dict, *, active: bool = False) -> None:
-        # Queue progress is consolidated into the single universal dashboard.
-        return
-        total = batch["total"]
-        completed = batch["completed"]
-        failed = batch["failed"]
-        finished = completed + failed
-        if active and batch.get("current"):
-            text = (
-                f"📦 **BULK DOWNLOAD** · {finished}/{total} finished\n"
-                f"━━━━━━━━━━━━━━━━━━\n"
-                f"🎬 Now processing: {batch['current']}\n"
-                f"✅ Completed: {completed}   ❌ Failed: {failed}\n"
-                f"⏳ Remaining: {max(0, total - finished)}"
-            )
-        elif batch.get("producer_done") and finished >= total:
-            text = (
-                f"🏁 **BULK COMPLETE**\n━━━━━━━━━━━━━━━━━━\n"
-                f"📚 Total queued: {total}\n"
-                f"✅ Successful: {completed}\n"
-                f"❌ Failed: {failed}\n"
-                f"♻️ Duplicates skipped: {batch['duplicates']}\n"
-                f"⚠️ Could not add: {batch['queue_errors']}"
-            )
-        else:
-            text = (
-                f"📦 **BULK PROGRESS** · {finished}/{total} finished\n"
-                f"━━━━━━━━━━━━━━━━━━\n"
-                f"✅ Completed: {completed}\n"
-                f"❌ Failed: {failed}\n"
-                f"⏳ Remaining: {max(0, total - finished)}"
-                + (f"\n🎬 Next: {batch['current']}" if batch.get("current") else "")
-                + ("\n🔎 Resolving more video links…" if not batch.get("producer_done") else "")
-            )
-        try:
-            await self._edit_telegram_status(batch["status"], text, disable_web_page_preview=True)
-        except Exception as exc:  # noqa: BLE001 - status edits are best-effort
-            log.debug("Bulk progress edit skipped: %s", exc)
-        if batch.get("producer_done") and finished >= total:
+        # Manual mode: update only in-memory state, never send Telegram edits.
+        if batch.get("producer_done") and batch["completed"] + batch["failed"] >= batch["total"]:
             for key, value in list(self._batch_runs.items()):
                 if value is batch:
                     self._batch_runs.pop(key, None)
@@ -2781,6 +2740,7 @@ class MediaBot:
             await asyncio.Event().wait()
         finally:
             self._queue_worker_shutdown = True
+            await self._stop_batch_producers()
             if self._model_run_task and not self._model_run_task.done():
                 self._model_run_task.cancel()
                 try:
