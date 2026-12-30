@@ -165,8 +165,12 @@ FFmpeg uses two codec threads and one filter thread. Metadata responses are
 limited to 16 MiB and transient inline-keyboard caches expire after two hours
 or when full. Persistent queue and duplicate history remain in SQLite.
 
-The queue checks host/container RAM before starting a job or its single
-prefetch. Below 384 MiB available it waits and lets the active upload finish.
+The queue checks host/container RAM before starting each job. Below 384 MiB
+available it waits. Exactly one media job runs at a time: download and prepare,
+FileNext upload and link post (if enabled), Telegram video and thumbnail (if
+enabled), then delete temporary files before claiming the next queued job.
+Category and model URL discovery can still run in the background; there is no
+media prefetch or simultaneous upload to both destinations.
 This is a soft admission guard, not a hard memory limit; unusually large media
 or other server processes can still raise memory pressure. Set
 `MISSAV_MIN_FREE_RAM_MIB=0` to disable the guard, or adjust the profile using

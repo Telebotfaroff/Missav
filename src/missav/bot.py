@@ -624,15 +624,13 @@ class MediaBot:
                     name="missav-auto-scanner",
                 )
 
-            cancelled = await asyncio.to_thread(self.job_store.cancel_active_jobs)
-            self._batch_runs.clear()
-            active_id = self._active_job_id
-            if active_id is not None and self._queue_worker_task and not self._queue_worker_task.done():
-                self._cancel_current_job = True
-                self._queue_worker_task.cancel()
-                # Let the queue worker handle cancellation, clean temporary files,
-                # and continue waiting for new jobs rather than killing the worker.
-                await asyncio.sleep(0)
+            async with self._queue_claim_lock:
+                cancelled = await asyncio.to_thread(self.job_store.cancel_active_jobs)
+                self._batch_runs.clear()
+                active_id = self._active_job_id
+                if active_id is not None and self._queue_worker_task and not self._queue_worker_task.done():
+                    self._cancel_current_job = True
+                    self._queue_worker_task.cancel()
 
             self._queue_wakeup.set()
             await message.reply_text(
@@ -1692,9 +1690,7 @@ class MediaBot:
             message, edit=True, notice=f"Added to queue · #{job.id} · {video.title[:150]}"
         )
 
-    async def _run_queue_job(
-        self, job: Job, *, upload_gate: asyncio.Event, download_ready: asyncio.Event
-    ) -> None:
+    async def _run_queue_job(self, job: Job) -> None:
         batch = None
         try:
             video, quality = self._restore_job_media(job.payload)
@@ -1707,7 +1703,6 @@ class MediaBot:
             status = await self._ensure_queue_dashboard(dashboard_chat_id)
             await self._download_and_upload(
                 status, video, quality, reply=False, batch_info=batch,
-                upload_gate=upload_gate, download_ready=download_ready,
                 dashboard_chat_id=dashboard_chat_id, job_id=job.id,
             )
             await asyncio.to_thread(self.job_store.set_status, job.id, "completed")
@@ -1768,8 +1763,6 @@ class MediaBot:
                     batch["failed"] += 1
                     batch["current"] = None
                     await self._edit_batch_status(batch)
-        finally:
-            download_ready.set()
 
     async def _queue_worker_supervisor(self) -> None:
         """Keep the download worker alive after unexpected exits or interruptions."""
@@ -1801,113 +1794,68 @@ class MediaBot:
             retry_delay = min(30, retry_delay * 2)
 
     async def _process_queue(self) -> None:
-        current_task = None
-        self._prefetch_job_task = None
+        """Claim one job and await all transfers and cleanup before claiming another."""
         try:
-            while True:
-                if current_task is None:
-                    if not self._memory_budget.can_start():
-                        await asyncio.sleep(3)
-                        continue
-                    async with self._queue_claim_lock:
-                        job = await asyncio.to_thread(self.job_store.claim_next)
-                    if job is None:
-                        self._queue_wakeup.clear()
-                        try:
-                            await asyncio.wait_for(self._queue_wakeup.wait(), timeout=3.0)
-                        except TimeoutError:
-                            pass
-                        continue
-                    gate = asyncio.Event()
-                    gate.set()
-                    ready = asyncio.Event()
-                    self._active_job_id = job.id
-                    current_task = asyncio.create_task(
-                        self._run_queue_job(job, upload_gate=gate, download_ready=ready),
-                        name=f"missav-job-{job.id}",
-                    )
-                    await ready.wait()
-                    if current_task.done():
-                        await current_task
-                        current_task = None
-                        self._active_job_id = None
-                        continue
-
-                # Keep exactly one next video downloading/prepared while the
-                # current video uploads. Its upload gate stays closed until
-                # every destination for the current video has finished.
+            while not self._queue_worker_shutdown:
                 if not self._memory_budget.can_start():
-                    if current_task.done():
-                        await current_task
-                        current_task = None
-                        self._active_job_id = None
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(3)
                     continue
+                # Clear before claiming so an enqueue during the database call
+                # cannot lose its wakeup notification.
+                self._queue_wakeup.clear()
                 async with self._queue_claim_lock:
-                    next_job = await asyncio.to_thread(self.job_store.claim_next)
-                if next_job is None:
-                    if current_task.done():
-                        await current_task
-                        current_task = None
-                        self._active_job_id = None
-                        continue
-                    self._queue_wakeup.clear()
+                    job = await asyncio.to_thread(self.job_store.claim_next)
+                    if job is not None:
+                        self._active_job_id = job.id
+                if job is None:
                     try:
-                        await asyncio.wait_for(self._queue_wakeup.wait(), timeout=1.0)
+                        await asyncio.wait_for(self._queue_wakeup.wait(), timeout=3.0)
                     except TimeoutError:
                         pass
                     continue
-
-                next_gate = asyncio.Event()
-                next_ready = asyncio.Event()
-                self._active_job_id = next_job.id
-                next_task = asyncio.create_task(
-                    self._run_queue_job(
-                        next_job, upload_gate=next_gate, download_ready=next_ready
-                    ),
-                    name=f"missav-prefetch-{next_job.id}",
-                )
-                self._prefetch_job_task = next_task
-                await next_ready.wait()
-                await current_task
-                current_task = next_task
-                self._prefetch_job_task = None
-                next_gate.set()
-                self._active_job_id = next_job.id
-                if current_task.done():
-                    await current_task
-                    current_task = None
+                try:
+                    await self._run_queue_job(job)
+                finally:
                     self._active_job_id = None
+                if self._cancel_current_job:
+                    self._cancel_current_job = False
+                    self._queue_wakeup.set()
+                    return
         except asyncio.CancelledError:
-            children = [
-                task for task in (current_task, self._prefetch_job_task)
-                if task is not None
-            ]
-            self._prefetch_job_task = None
-            for task in children:
-                if not task.done():
-                    task.cancel()
-            if children:
-                await asyncio.gather(*children, return_exceptions=True)
-            self._active_job_id = None
-            if self._cancel_current_job:
+            if self._cancel_current_job and not self._queue_worker_shutdown:
                 self._cancel_current_job = False
                 self._queue_wakeup.set()
                 return
             raise
-        except Exception:
-            children = [
-                task for task in (current_task, self._prefetch_job_task)
-                if task is not None
-            ]
-            self._prefetch_job_task = None
-            for task in children:
-                if not task.done():
-                    task.cancel()
-            if children:
-                await asyncio.gather(*children, return_exceptions=True)
+        finally:
             self._active_job_id = None
-            raise
+            self._cancel_current_job = False
+
+    @staticmethod
+    async def _upload_destinations_sequentially(
+        destination, upload_telegram, upload_filenext, *, live, failures, update_upload_status,
+    ) -> None:
+        """Finish each destination (including its post) before starting the next."""
+        steps = (
+            ("FileNext", upload_filenext, {"filenext", "both"}),
+            ("Telegram", upload_telegram, {"telegram", "both"}),
+        )
+        for service, upload, enabled in steps:
+            if destination not in enabled:
+                continue
+            try:
+                await upload()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if service in live["uploads"]:
+                    live["uploads"][service]["stage"] = "Failed"
+                failures.append(f"{service}: {type(exc).__name__}: {exc}")
+                await update_upload_status(
+                    service, f"❌ Failed: {type(exc).__name__}", force=True,
+                )
+                log.error("%s delivery failed: %s", service, exc)
+
     async def _edit_batch_status(self, batch: dict, *, active: bool = False) -> None:
         # Manual mode: update only in-memory state, never send Telegram edits.
         if batch.get("producer_done") and batch["completed"] + batch["failed"] >= batch["total"]:
@@ -1919,8 +1867,6 @@ class MediaBot:
     async def _download_and_upload(
         self, message, video: Video, quality, *,
         reply: bool = True, batch_info: dict | None = None,
-        upload_gate: asyncio.Event | None = None,
-        download_ready: asyncio.Event | None = None,
         dashboard_chat_id: int | str | None = None,
         job_id: int | None = None,
     ) -> None:
@@ -2172,11 +2118,6 @@ class MediaBot:
 
             live["download"].update({"stage": "Ready for upload", "current": size_bytes,
                                       "total": size_bytes, "speed": 0.0})
-            if download_ready is not None:
-                download_ready.set()
-            if upload_gate is not None:
-                await upload_gate.wait()
-
             outcomes: list[str] = []
             failures: list[str] = []
 
@@ -2290,26 +2231,10 @@ class MediaBot:
                     live["uploads"]["FileNext"]["stage"] = "Complete"
                     await update_upload_status("FileNext", "✅ Upload and link post complete", force=True)
 
-            tasks = []
-            task_services = []
-            if destination in {"telegram", "both"}:
-                tasks.append(upload_telegram())
-                task_services.append("Telegram")
-            if destination in {"filenext", "both"}:
-                tasks.append(upload_filenext())
-                task_services.append("FileNext")
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-            for service, result in zip(task_services, results):
-                if isinstance(result, BaseException):
-                    if service in live["uploads"]:
-                        live["uploads"][service]["stage"] = "Failed"
-                    failures.append(f"{service}: {type(result).__name__}: {result}")
-                    await update_upload_status(
-                        service,
-                        f"❌ Failed: {type(result).__name__}",
-                        force=True,
-                    )
-                    log.error("%s delivery failed: %s", service, result)
+            await self._upload_destinations_sequentially(
+                destination, upload_telegram, upload_filenext,
+                live=live, failures=failures, update_upload_status=update_upload_status,
+            )
             if not outcomes:
                 raise RuntimeError("All upload destinations failed: " + " | ".join(failures))
             delivery_text = "Delivered to " + " + ".join(outcomes)
@@ -2323,13 +2248,9 @@ class MediaBot:
                     force=True,
                 )
         except asyncio.CancelledError:
-            if download_ready is not None:
-                download_ready.set()
             log.info("Download/upload cancelled: %s", video.url)
             raise
         except Exception as exc:
-            if download_ready is not None:
-                download_ready.set()
             log.exception("Download/upload failed")
             await edit_status(
                 f"❌ TRANSFER FAILED\n"
@@ -2340,8 +2261,6 @@ class MediaBot:
             )
             raise
         finally:
-            if download_ready is not None:
-                download_ready.set()
             self._live_transfers.pop(transfer_key, None)
             target.unlink(missing_ok=True)
             thumbnail_path.unlink(missing_ok=True)
