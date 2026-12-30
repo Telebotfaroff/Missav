@@ -26,6 +26,7 @@ from missav.core.models import SearchPage, Video, VideoQuality
 from missav.core.registry import SiteRegistry
 from missav.core.telegram_backup import TelegramBackupManager
 from missav.core.telegram_guard import TelegramGuard, flood_seconds
+from missav.core.transfer_dashboard import render_transfer_center
 from missav.sites.neporn.adapter import NepornAdapter
 from missav.sites.oneporn.adapter import OnePornAdapter
 
@@ -84,7 +85,7 @@ class MediaBot:
         self._scanner_wakeup = asyncio.Event()
         self._queue_worker_task: asyncio.Task | None = None
         self._active_job_id: int | None = None
-        self._live_transfer: dict | None = None
+        self._live_transfers: dict[int | str, dict] = {}
         self._cancel_current_job = False
         self._queue_worker_shutdown = False
         self._scanner_task: asyncio.Task | None = None
@@ -452,50 +453,34 @@ class MediaBot:
             await message.edit_text(text, disable_web_page_preview=True)
         else:
             await message.reply_text(text, disable_web_page_preview=True)
-    def _register_handlers(self) -> None:
-        async def render_queue_status() -> str:
-            counts = await asyncio.to_thread(self.job_store.counts)
-            running = await asyncio.to_thread(self.job_store.list_jobs, status="running", limit=5)
-            queued = await asyncio.to_thread(self.job_store.list_jobs, status="queued", limit=3)
-            lines = [
-                "📋 **DOWNLOAD MONITOR**",
-                f"⏳ Queued: {counts['queued']} · ⚙️ Running: {counts['running']}",
-                f"✅ Completed: {counts['completed']} · ❌ Failed: {counts['failed']}",
-                f"🚫 Cancelled: {counts['cancelled']}",
-                f"🤖 Worker: {'ONLINE' if self._queue_worker_task and not self._queue_worker_task.done() else 'OFFLINE'}",
-                "",
-            ]
-            live = self._live_transfer
-            if live:
-                lines.extend([f"🎬 **{str(live.get('title') or 'Current job')[:180]}**",
-                    f"🌐 {live.get('site', '—')} · {live.get('quality', '—')}",
-                    f"📍 Stage: **{live.get('stage', 'Preparing')}**"])
-                current, total = int(live.get('current') or 0), int(live.get('total') or 0)
-                speed = float(live.get('speed') or 0)
-                if total:
-                    percent = min(100.0, current * 100 / total)
-                    remaining = max(0, total-current) / speed if speed > 0 else None
-                    eta = f"{int(remaining//60):02d}:{int(remaining%60):02d}" if remaining is not None else "—"
-                    lines.extend([f"📊 Progress: **{percent:.1f}%**",
-                        f"📦 {current/1048576:.1f} / {total/1048576:.1f} MiB",
-                        f"⚡ Speed: **{speed/1048576:.2f} MiB/s** · ⏱ ETA: {eta}"])
-                else:
-                    lines.append(f"📦 Transferred: {current/1048576:.1f} MiB · total unknown")
-                if live.get("upload_state"):
-                    lines.append(f"📤 Upload: {live['upload_state']}")
-                lines.append("")
-            elif running:
-                lines.extend(["⚙️ Job running; transfer is preparing.", ""])
-            else:
-                lines.extend(["💤 No active transfer.", ""])
-            if queued:
-                lines.append("⏭ **NEXT IN QUEUE**")
-                for job in queued:
-                    title = job.payload.get("video", {}).get("title") or job.source
-                    lines.append(f"• #{job.id} · {str(title)[:100]}")
-            lines.append("\nRefresh with /queue, /status or /speed.")
-            return "\n".join(lines)
+    async def _manual_transfer_snapshot(self, *, notice: str | None = None) -> str:
+        counts = await asyncio.to_thread(self.job_store.counts)
+        queued = await asyncio.to_thread(self.job_store.list_jobs, status="queued", limit=3)
+        return render_transfer_center(
+            counts=counts,
+            transfers=list(self._live_transfers.values()),
+            queued=[{"id": job.id, "title": job.payload.get("video", {}).get("title") or job.source} for job in queued],
+            worker_online=bool(self._queue_worker_task and not self._queue_worker_task.done()),
+            notice=notice,
+        )
 
+    async def _show_manual_transfer(self, message, *, edit: bool = False, notice: str | None = None):
+        """Only called for an explicit command, refresh or queue submission."""
+        text = await self._manual_transfer_snapshot(notice=notice)
+        markup = self._queue_dashboard_markup()
+        if edit:
+            try:
+                return await message.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+            except Exception as exc:
+                if type(exc).__name__ == "MessageNotModified":
+                    return message
+                if type(exc).__name__ not in {"MessageIdInvalid", "MessageEditTimeExpired", "MessageAuthorRequired", "MessageNotFound"}:
+                    raise
+                # The old selection message may have been deleted. Only fall back
+                # for a known edit failure, never for a FloodWait.
+        return await message.reply_text(text, reply_markup=markup, disable_web_page_preview=True)
+
+    def _register_handlers(self) -> None:
         @self.app.on_message(filters.private & filters.command(["start", "help"]))
         async def start_handler(_client, message):
             if not self._allowed(message.from_user.id):
@@ -725,21 +710,21 @@ class MediaBot:
         async def queue_handler(_client, message):
             if not self._allowed(message.from_user.id):
                 return await message.reply_text("⛔ Access denied.")
-            await message.reply_text(await render_queue_status())
+            await self._show_manual_transfer(message)
 
         @self.app.on_callback_query(filters.regex(r"^queue$"))
         async def queue_callback(_client, query):
             if not self._allowed(query.from_user.id):
                 return await query.answer("Access denied.", show_alert=True)
             await query.answer("Queue refreshed.")
-            await query.message.edit_text(await render_queue_status())
+            await self._show_manual_transfer(query.message, edit=True)
 
         @self.app.on_callback_query(filters.regex(r"^queue_dashboard_refresh$"))
         async def queue_dashboard_refresh_callback(_client, query):
             if not self._allowed(query.from_user.id):
                 return await query.answer("Access denied.", show_alert=True)
             await query.answer("Queue refreshed.")
-            await self._update_queue_dashboard(query.message.chat.id, force=True)
+            await self._show_manual_transfer(query.message, edit=True)
 
         @self.app.on_message(filters.private & filters.command("watch"))
         async def watch_handler(_client, message):
@@ -1324,7 +1309,14 @@ class MediaBot:
             await message.reply_text("⚙️ Configure the selected upload destination in /upload before starting a batch.")
             return
 
-        status = await self._ensure_queue_dashboard(message.chat.id)
+        # Show a single snapshot for the explicit batch request, not one per item.
+        try:
+            status = await self._show_manual_transfer(
+                message, edit=True, notice=f"Batch requested · {len(page.items)} items. Refresh for current queue."
+            )
+        except Exception:
+            log.warning("Could not show requested batch dashboard; queueing continues", exc_info=True)
+            status = None
         batch_id = uuid.uuid4().hex
         batch = {
             "status": status,
@@ -1456,9 +1448,9 @@ class MediaBot:
         body = (
             "🔕 **NOTIFICATION SETTINGS**\n\n"
             "**Automatic Telegram status notifications: OFF**\n\n"
-            "The bot will not send automatic queue dashboards, transfer progress, "
-            "completion/failure alerts, or watch-scan summaries.\n\n"
-            "Use /queue whenever you want to manually check the current queue. "
+            "A transfer dashboard appears when you manually add a download or batch. "
+            "It never refreshes automatically or sends completion/failure alerts.\n\n"
+            "Tap Refresh or use /queue, /status or /speed for an updated snapshot. "
             "Video uploads and FileNext share-link delivery are unaffected."
         )
         if edit:
@@ -1643,9 +1635,8 @@ class MediaBot:
             return await message.reply_text(
                 f"♻️ This video is already **{job.status}** in the queue. Job ID: #{job.id}"
             )
-        await self._ensure_queue_dashboard(message.chat.id)
-        await self._update_queue_dashboard(
-            message.chat.id, download=f"Queued next: {video.title[:180]}"
+        await self._show_manual_transfer(
+            message, edit=True, notice=f"Added to queue · #{job.id} · {video.title[:150]}"
         )
 
     async def _run_queue_job(
@@ -1664,7 +1655,7 @@ class MediaBot:
             await self._download_and_upload(
                 status, video, quality, reply=False, batch_info=batch,
                 upload_gate=upload_gate, download_ready=download_ready,
-                dashboard_chat_id=dashboard_chat_id,
+                dashboard_chat_id=dashboard_chat_id, job_id=job.id,
             )
             await asyncio.to_thread(self.job_store.set_status, job.id, "completed")
             dashboard_state = self._queue_dashboards.get(str(dashboard_chat_id))
@@ -1904,6 +1895,7 @@ class MediaBot:
         upload_gate: asyncio.Event | None = None,
         download_ready: asyncio.Event | None = None,
         dashboard_chat_id: int | str | None = None,
+        job_id: int | None = None,
     ) -> None:
         destination = self.upload_destination
         if not self._has_delivery_destination():
@@ -1933,13 +1925,14 @@ class MediaBot:
         target = self.download_dir / f"{safe_name}_{uuid.uuid4().hex[:6]}.mp4"
         thumbnail_path = target.with_suffix(".thumb.jpg")
         filenext_thumbnail_path = target.with_suffix(".filenext-thumb.jpg")
-        self._live_transfer = {
-            "job_id": self._active_job_id, "title": video.title,
-            "site": video.site.upper(), "quality": quality.label,
-            "stage": "Preparing download", "current": 0,
-            "total": quality.file_size or 0, "speed": 0.0,
-            "upload_state": "Waiting for download",
+        transfer_key = job_id if job_id is not None else uuid.uuid4().hex
+        live = {
+            "job_id": job_id if job_id is not None else "—", "title": video.title,
+            "quality": quality.label,
+            "download": {"stage": "Preparing", "current": 0, "total": quality.file_size or 0, "speed": 0.0},
+            "uploads": {},
         }
+        self._live_transfers[transfer_key] = live
         status = (
             await message.reply_text(
                 f"📥 DOWNLOAD QUEUED\n{video.title}\n🌐 {video.site.upper()} · {quality.label}"
@@ -2057,10 +2050,9 @@ class MediaBot:
             )
 
             async def download_progress(event):
-                if self._live_transfer is not None:
-                    self._live_transfer.update({"stage": "Downloading",
-                        "current": event.downloaded_bytes, "total": event.total_bytes or 0,
-                        "speed": event.speed_bytes_per_second})
+                live["download"].update({"stage": "Downloading",
+                    "current": event.downloaded_bytes, "total": event.total_bytes or 0,
+                    "speed": event.speed_bytes_per_second})
                 pct = event.percent if event.percent is not None else 0.0
                 speed = event.speed_bytes_per_second
                 speed_mib = speed / (1024 * 1024)
@@ -2087,6 +2079,8 @@ class MediaBot:
             result = await self.registry.get(video.site).download_quality(
                 video, quality, target, progress=download_progress
             )
+            live["download"].update({"stage": "Preparing file", "current": result.size_bytes,
+                                      "total": result.size_bytes, "speed": 0.0})
             await edit_status(
                 f"✅ DOWNLOAD COMPLETE\n"
                 f"━━━━━━━━━━━━━━━━━━\n"
@@ -2147,6 +2141,8 @@ class MediaBot:
             thumb_arg = str(thumbnail_path) if thumbnail_path.exists() else None
             filenext_thumb_arg = str(filenext_thumbnail_path) if filenext_thumbnail_path.exists() else None
 
+            live["download"].update({"stage": "Ready for upload", "current": size_bytes,
+                                      "total": size_bytes, "speed": 0.0})
             if download_ready is not None:
                 download_ready.set()
             if upload_gate is not None:
@@ -2156,15 +2152,14 @@ class MediaBot:
             failures: list[str] = []
 
             async def upload_telegram() -> None:
+                live["uploads"]["Telegram"] = {"stage": "Preparing", "current": 0, "total": size_bytes, "speed": 0.0}
                 await update_upload_status("Telegram", "⏳ Preparing upload…", force=True)
                 telegram_started_at = time.monotonic()
 
                 async def upload_progress(current, total, _progress_message):
-                    if self._live_transfer is not None:
-                        elapsed = max(0.001, time.monotonic() - telegram_started_at)
-                        self._live_transfer.update({"stage": "Uploading to Telegram",
-                            "current": current, "total": total, "speed": current / elapsed,
-                            "upload_state": f"Telegram {current / max(total, 1) * 100:.1f}%"})
+                    elapsed = max(0.001, time.monotonic() - telegram_started_at)
+                    live["uploads"]["Telegram"].update({"stage": "Uploading",
+                        "current": current, "total": total, "speed": current / elapsed})
                     await update_upload_status(
                         "Telegram",
                         transfer_line(current, total, telegram_started_at),
@@ -2184,21 +2179,21 @@ class MediaBot:
                     progress_args=(status,),
                 )
                 outcomes.append("Telegram")
+                live["uploads"]["Telegram"].update({"stage": "Complete", "current": size_bytes, "total": size_bytes, "speed": 0.0})
                 await update_upload_status("Telegram", "✅ Upload complete")
 
             async def upload_filenext() -> None:
                 if file_next_chat_id is None:
                     raise RuntimeError("No chat is available for the FileNext share link. Set a FileNext link channel in /upload.")
+                live["uploads"]["FileNext"] = {"stage": "Preparing", "current": 0, "total": size_bytes, "speed": 0.0}
                 await update_upload_status("FileNext", "⏳ Preparing resumable upload…", force=True)
 
                 filenext_started_at = time.monotonic()
 
                 async def file_next_progress(current: int, total: int) -> None:
-                    if self._live_transfer is not None:
-                        elapsed = max(0.001, time.monotonic() - filenext_started_at)
-                        self._live_transfer.update({"stage": "Uploading to FileNext",
-                            "current": current, "total": total, "speed": current / elapsed,
-                            "upload_state": f"FileNext {current / max(total, 1) * 100:.1f}%"})
+                    elapsed = max(0.001, time.monotonic() - filenext_started_at)
+                    live["uploads"]["FileNext"].update({"stage": "Uploading",
+                        "current": current, "total": total, "speed": current / elapsed})
                     await update_upload_status(
                         "FileNext",
                         transfer_line(current, total, filenext_started_at),
@@ -2211,6 +2206,7 @@ class MediaBot:
                 )
                 share_url = result["share_url"]
                 outcomes.append("FileNext")
+                live["uploads"]["FileNext"].update({"stage": "Posting link", "current": size_bytes, "total": size_bytes, "speed": 0.0})
                 await update_upload_status("FileNext", "📨 Upload complete · posting link…", force=True)
                 # WZGram/Pyrogram default Markdown parse mode renders the branded FileNext card.
                 safe_caption_title = re.sub(r"([_*`\[\]])", r"\\\1", video.title)
@@ -2243,10 +2239,12 @@ class MediaBot:
                             disable_web_page_preview=False,
                         )
                 except Exception as exc:
+                    live["uploads"]["FileNext"]["stage"] = "Link post failed"
                     failures.append(f"FileNext link post failed: {type(exc).__name__}: {exc}")
                     await update_upload_status("FileNext", "⚠️ Uploaded · link post failed", force=True)
                     log.exception("FileNext upload succeeded but its Telegram share card could not be posted")
                 else:
+                    live["uploads"]["FileNext"]["stage"] = "Complete"
                     await update_upload_status("FileNext", "✅ Upload and link post complete", force=True)
 
             tasks = []
@@ -2260,6 +2258,8 @@ class MediaBot:
             results = await asyncio.gather(*tasks, return_exceptions=True)
             for service, result in zip(task_services, results):
                 if isinstance(result, BaseException):
+                    if service in live["uploads"]:
+                        live["uploads"][service]["stage"] = "Failed"
                     failures.append(f"{service}: {type(result).__name__}: {result}")
                     await update_upload_status(
                         service,
@@ -2269,8 +2269,6 @@ class MediaBot:
                     log.error("%s delivery failed: %s", service, result)
             if not outcomes:
                 raise RuntimeError("All upload destinations failed: " + " | ".join(failures))
-            if self._live_transfer is not None:
-                self._live_transfer.update({"stage": "Completed", "upload_state": "Delivery complete"})
             delivery_text = "Delivered to " + " + ".join(outcomes)
             if failures:
                 delivery_text += "\nPartial failure: " + " | ".join(failures)
@@ -2285,18 +2283,6 @@ class MediaBot:
             if download_ready is not None:
                 download_ready.set()
             log.info("Download/upload cancelled: %s", video.url)
-            try:
-                await asyncio.wait_for(
-                    status.edit_text(
-                        f"🛑 DOWNLOAD / UPLOAD CANCELLED\n"
-                        f"━━━━━━━━━━━━━━━━━━\n"
-                        f"🎬 {video.title}\n"
-                        "Stopped by /cancel. Temporary files are being cleaned."
-                    ),
-                    timeout=3.0,
-                )
-            except Exception as exc:  # noqa: BLE001 - cancellation status update is best-effort
-                log.debug("Could not update cancelled transfer status: %s", exc)
             raise
         except Exception as exc:
             if download_ready is not None:
@@ -2313,7 +2299,7 @@ class MediaBot:
         finally:
             if download_ready is not None:
                 download_ready.set()
-            self._live_transfer = None
+            self._live_transfers.pop(transfer_key, None)
             target.unlink(missing_ok=True)
             thumbnail_path.unlink(missing_ok=True)
             filenext_thumbnail_path.unlink(missing_ok=True)
