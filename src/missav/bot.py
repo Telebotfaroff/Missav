@@ -145,6 +145,32 @@ class MediaBot:
                 raise RuntimeError("Telegram bot client is not connected; refusing to create a new authorization.")
             return await self.app.send_video(**kwargs)
 
+    async def _send_telegram_delivery(self, *, post_thumbnail: bool, poster_path: str | None,
+                                      on_video_sent=None, **video_kwargs):
+        result = await self._send_video_with_bot_client(**video_kwargs)
+        if on_video_sent is not None:
+            on_video_sent()
+        if not post_thumbnail:
+            return result, None
+        if not poster_path:
+            log.warning("Telegram video delivered but no standalone thumbnail was available")
+            return result, False
+        try:
+            photo_kwargs = {
+                "chat_id": video_kwargs["chat_id"],
+                "photo": poster_path,
+                "caption": video_kwargs.get("caption", ""),
+            }
+            for key in ("parse_mode", "caption_entities"):
+                if key in video_kwargs:
+                    photo_kwargs[key] = video_kwargs[key]
+            # The running client's send_photo is covered by the same Telegram guard.
+            await self.app.send_photo(**photo_kwargs)
+        except Exception:
+            log.exception("Telegram video delivered; standalone thumbnail post failed")
+            return result, False
+        return result, True
+
     def _consume_model_task_result(self, task: asyncio.Task) -> None:
         """Retrieve background-task exceptions so they never become orphaned."""
         if task.cancelled():
@@ -314,7 +340,7 @@ class MediaBot:
                 settings: dict[str, dict[str, str]] = {}
                 global_settings = data.get("__global__", {})
                 if isinstance(global_settings, dict):
-                    allowed_global = {"upload_chat_id", "upload_destination", "filenext_chat_id", "filenext_api_key", "progress_notifications"}
+                    allowed_global = {"upload_chat_id", "upload_destination", "filenext_chat_id", "filenext_api_key", "progress_notifications", "telegram_post_thumbnail"}
                     saved_global = {
                         key: str(global_settings.get(key) or "")
                         for key in allowed_global if key in global_settings
@@ -357,6 +383,7 @@ class MediaBot:
         saved = self._user_settings.get("__global__", {})
         # Automatic Telegram status notifications are intentionally disabled.
         self.progress_notifications = False
+        self.telegram_post_thumbnail = str(saved.get("telegram_post_thumbnail", "1")).lower() not in {"0", "false", "off", "no"}
         if "upload_chat_id" in saved:
             telegram = saved.get("upload_chat_id", "")
             self.upload_chat_id = int(telegram) if telegram and str(telegram).lstrip("-").isdigit() else telegram or None
@@ -376,6 +403,7 @@ class MediaBot:
             "upload_destination": self.upload_destination,
             "filenext_chat_id": str(self.filenext_chat_id) if self.filenext_chat_id is not None else "",
             "progress_notifications": "1" if self.progress_notifications else "0",
+            "telegram_post_thumbnail": "1" if self.telegram_post_thumbnail else "0",
         })
         self._user_settings["__global__"] = saved
         self._save_settings()
@@ -401,6 +429,10 @@ class MediaBot:
         if destination in {"filenext", "both"} and not self.filenext_uploader.configured():
             raise ValueError("Set FILENEXT_API_KEY before enabling FileNext.")
         self.upload_destination = destination
+        self._save_global_delivery_settings()
+
+    def _set_telegram_post_thumbnail(self, enabled: bool) -> None:
+        self.telegram_post_thumbnail = bool(enabled)
         self._save_global_delivery_settings()
 
     def _set_progress_notifications(self, enabled: bool) -> None:
@@ -655,6 +687,15 @@ class MediaBot:
             except ValueError as exc:
                 return await query.answer(str(exc), show_alert=True)
             await query.answer(f"Destination set to {destination.upper()}.")
+            await self._show_upload_settings(query.message, edit=True)
+
+        @self.app.on_callback_query(filters.regex(r"^telegram_thumbnail:(on|off)$"))
+        async def telegram_thumbnail_callback(_client, query):
+            if not self._allowed(query.from_user.id):
+                return await query.answer("Access denied.", show_alert=True)
+            enabled = query.data.endswith(":on")
+            self._set_telegram_post_thumbnail(enabled)
+            await query.answer(f"Separate thumbnail: {'ON' if enabled else 'OFF'}")
             await self._show_upload_settings(query.message, edit=True)
 
         @self.app.on_callback_query(filters.regex(r"^filenext_key_set$"))
@@ -1468,6 +1509,10 @@ class MediaBot:
                 InlineKeyboardButton(("✓ " if self.upload_destination == "both" else "") + "🔁 Both", callback_data="destination:both"),
             ],
             [InlineKeyboardButton("➕ Add / change Telegram channel", callback_data="upload_set")],
+            [InlineKeyboardButton(
+                "🖼 Telegram thumbnail: ON · Turn off" if self.telegram_post_thumbnail else "🖼 Telegram thumbnail: OFF · Turn on",
+                callback_data="telegram_thumbnail:off" if self.telegram_post_thumbnail else "telegram_thumbnail:on",
+            )],
             [InlineKeyboardButton("🔑 Add / change FileNext API key", callback_data="filenext_key_set")],
             [InlineKeyboardButton("➕ Set FileNext link channel", callback_data="filenext_set")],
         ]
@@ -1482,11 +1527,12 @@ class MediaBot:
             "📤 **UPLOAD & DELIVERY SETTINGS**\n\n"
             f"**Default destination:** {self.upload_destination.upper()}\n"
             f"**Telegram video channel:** {telegram_channel}\n"
+            f"**Separate thumbnail post:** {'ON' if self.telegram_post_thumbnail else 'OFF'}\n"
             f"**FileNext API:** {api_status}\n"
             f"**FileNext link channel:** {filenext_channel}\n"
             "Add or change the API key here, or provide FILENEXT_API_KEY through the environment. "
             "A bot-saved key takes priority; removing it falls back to the environment key.\n\n"
-            "Telegram sends the video to your Telegram channel. FileNext uploads the MP4 and posts "
+            "Telegram sends the video to your Telegram channel, followed by its poster with the same caption if enabled. FileNext uploads the MP4 and posts "
             "its share link to the FileNext link channel (or the requesting chat). Both runs the two "
             "destinations in parallel. Add the bot as an administrator in configured channels."
         )
@@ -1898,6 +1944,7 @@ class MediaBot:
         job_id: int | None = None,
     ) -> None:
         destination = self.upload_destination
+        post_telegram_thumbnail = self.telegram_post_thumbnail and destination in {"telegram", "both"}
         if not self._has_delivery_destination():
             error = "The selected upload destination is not configured. Open /upload to finish setup."
             if not reply:
@@ -2117,14 +2164,15 @@ class MediaBot:
                         await prepare_website_thumbnail(thumbnail_response.content, thumbnail_path)
                         if not thumbnail_path.exists() or thumbnail_path.stat().st_size == 0:
                             raise RuntimeError("The website post thumbnail could not be prepared.")
-                    if destination in {"filenext", "both"}:
+                    if destination in {"filenext", "both"} or post_telegram_thumbnail:
                         try:
                             await prepare_filenext_thumbnail(
                                 thumbnail_response.content,
                                 filenext_thumbnail_path,
                             )
                         except Exception:
-                            log.exception("Could not prepare the high-resolution FileNext poster; using link preview fallback")
+                            filenext_thumbnail_path.unlink(missing_ok=True)
+                            log.exception("Could not prepare the high-resolution poster; using embedded thumbnail or link preview fallback")
                 except Exception:
                     if destination in {"telegram", "both"}:
                         raise
@@ -2139,7 +2187,7 @@ class MediaBot:
             size_text = f"{size_bytes / (1024 * 1024):.2f} MiB"
 
             thumb_arg = str(thumbnail_path) if thumbnail_path.exists() else None
-            filenext_thumb_arg = str(filenext_thumbnail_path) if filenext_thumbnail_path.exists() else None
+            filenext_thumb_arg = str(filenext_thumbnail_path) if filenext_thumbnail_path.is_file() and filenext_thumbnail_path.stat().st_size else None
 
             live["download"].update({"stage": "Ready for upload", "current": size_bytes,
                                       "total": size_bytes, "speed": 0.0})
@@ -2165,7 +2213,17 @@ class MediaBot:
                         transfer_line(current, total, telegram_started_at),
                     )
 
-                await self._send_video_with_bot_client(
+                def video_sent():
+                    outcomes.append("Telegram")
+                    live["uploads"]["Telegram"].update({
+                        "stage": "Posting thumbnail" if post_telegram_thumbnail else "Complete",
+                        "current": size_bytes, "total": size_bytes, "speed": 0.0,
+                    })
+
+                _, thumbnail_sent = await self._send_telegram_delivery(
+                    post_thumbnail=post_telegram_thumbnail,
+                    poster_path=filenext_thumb_arg or thumb_arg,
+                    on_video_sent=video_sent,
                     chat_id=telegram_chat_id,
                     video=str(target),
                     caption=video.title,
@@ -2178,9 +2236,13 @@ class MediaBot:
                     progress=upload_progress,
                     progress_args=(status,),
                 )
-                outcomes.append("Telegram")
-                live["uploads"]["Telegram"].update({"stage": "Complete", "current": size_bytes, "total": size_bytes, "speed": 0.0})
-                await update_upload_status("Telegram", "✅ Upload complete")
+                if thumbnail_sent is False:
+                    failures.append("Telegram standalone thumbnail post failed (video delivered)")
+                    live["uploads"]["Telegram"]["stage"] = "Video sent · thumbnail failed"
+                    await update_upload_status("Telegram", "⚠️ Video uploaded · thumbnail post failed")
+                else:
+                    live["uploads"]["Telegram"]["stage"] = "Complete"
+                    await update_upload_status("Telegram", "✅ Video and thumbnail posted" if thumbnail_sent else "✅ Upload complete")
 
             async def upload_filenext() -> None:
                 if file_next_chat_id is None:
